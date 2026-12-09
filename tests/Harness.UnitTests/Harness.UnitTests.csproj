@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Harness.Core\Harness.Core.csproj" />
+    <ProjectReference Include="..\..\src\Harness.AI\Harness.AI.csproj" />
+    <ProjectReference Include="..\..\src\Harness.GitHub\Harness.GitHub.csproj" />
+    <ProjectReference Include="..\..\src\Simulator.Cli\Simulator.Cli.csproj" />
+    <ProjectReference Include="..\..\src\Implementer.Cli\Implementer.Cli.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Shouldly" />
+  </ItemGroup>
+
+</Project>

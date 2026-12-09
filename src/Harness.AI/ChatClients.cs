@@ -1,0 +1,320 @@
+using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.AI;
+
+namespace Harness.AI;
+
+public sealed class LlmProviderOptions
+{
+    public const string SectionName = "Llm";
+
+    public string Provider { get; set; } = "Mock";
+    public string BaseUrl { get; set; } = "https://api.openai.com/v1";
+    public string ApiKey { get; set; } = string.Empty;
+    public string SentinelModel { get; set; } = "gpt-4.1-mini";
+    public string SimulatorModel { get; set; } = "gpt-4.1-mini";
+    public string ImplementerModel { get; set; } = "gpt-4.1";
+    public int MaxTokensPerRun { get; set; } = 120_000;
+}
+
+public sealed class TokenBudgetExceededException(int usedTokens, int maxTokens)
+    : InvalidOperationException($"Presupuesto de tokens excedido: usados {usedTokens} > límite {maxTokens}.")
+{
+    public int UsedTokens { get; } = usedTokens;
+    public int MaxTokens { get; } = maxTokens;
+}
+
+public sealed class TokenBudgetTracker(int maxTokens)
+{
+    private int _promptTokens;
+    private int _completionTokens;
+
+    public int MaxTokens { get; } = maxTokens;
+    public int PromptTokens => _promptTokens;
+    public int CompletionTokens => _completionTokens;
+    public int TotalTokens => _promptTokens + _completionTokens;
+
+    public void EnsureWithinBudget()
+    {
+        if (TotalTokens >= MaxTokens)
+        {
+            throw new TokenBudgetExceededException(TotalTokens, MaxTokens);
+        }
+    }
+
+    public void Record(UsageDetails? usage)
+    {
+        if (usage is null)
+        {
+            return;
+        }
+
+        Interlocked.Add(ref _promptTokens, (int)(usage.InputTokenCount ?? 0));
+        Interlocked.Add(ref _completionTokens, (int)(usage.OutputTokenCount ?? 0));
+    }
+}
+
+public sealed class BudgetedChatClient(IChatClient innerClient, TokenBudgetTracker budget) : IChatClient
+{
+    public async Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        budget.EnsureWithinBudget();
+        var response = await innerClient.GetResponseAsync(messages, options, cancellationToken);
+        budget.Record(response.Usage);
+        return response;
+    }
+
+    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        budget.EnsureWithinBudget();
+        await foreach (var update in innerClient.GetStreamingResponseAsync(messages, options, cancellationToken))
+        {
+            yield return update;
+        }
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) =>
+        innerClient.GetService(serviceType, serviceKey);
+
+    public void Dispose() => innerClient.Dispose();
+}
+
+/// <summary>
+/// Provider-agnostic OpenAI-compatible IChatClient supporting OpenAI, Gemini OpenAI-compatible API,
+/// OpenRouter, Groq, and local Ollama (/v1/chat/completions) with function calling.
+/// </summary>
+public sealed class OpenAiCompatibleChatClient(
+    HttpClient httpClient,
+    string baseUrl,
+    string apiKey,
+    string defaultModel) : IChatClient
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public async Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var model = string.IsNullOrWhiteSpace(options?.ModelId) ? defaultModel : options.ModelId;
+        var openAiMessages = new List<object>();
+
+        foreach (var msg in messages)
+        {
+            var role = msg.Role == ChatRole.System ? "system"
+                : msg.Role == ChatRole.Assistant ? "assistant"
+                : msg.Role == ChatRole.Tool ? "tool"
+                : "user";
+
+            var toolResults = msg.Contents.OfType<FunctionResultContent>().ToList();
+            if (toolResults.Count > 0)
+            {
+                foreach (var tr in toolResults)
+                {
+                    openAiMessages.Add(new
+                    {
+                        role = "tool",
+                        tool_call_id = tr.CallId,
+                        content = tr.Result?.ToString() ?? string.Empty,
+                    });
+                }
+
+                continue;
+            }
+
+            var toolCalls = msg.Contents.OfType<FunctionCallContent>().ToList();
+            if (toolCalls.Count > 0)
+            {
+                openAiMessages.Add(new
+                {
+                    role = "assistant",
+                    content = msg.Text,
+                    tool_calls = toolCalls.Select(tc => new
+                    {
+                        id = tc.CallId,
+                        type = "function",
+                        function = new
+                        {
+                            name = tc.Name,
+                            arguments = JsonSerializer.Serialize(tc.Arguments ?? new Dictionary<string, object?>(), JsonOptions),
+                        },
+                    }).ToArray(),
+                });
+                continue;
+            }
+
+            openAiMessages.Add(new { role, content = msg.Text ?? string.Empty });
+        }
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["model"] = model,
+            ["messages"] = openAiMessages,
+            ["temperature"] = options?.Temperature ?? 0.1f,
+        };
+
+        if (options?.Tools is { Count: > 0 })
+        {
+            payload["tools"] = options.Tools.OfType<AIFunction>().Select(fn => new
+            {
+                type = "function",
+                function = new
+                {
+                    name = fn.Name,
+                    description = fn.Description,
+                    parameters = fn.JsonSchema,
+                },
+            }).ToArray();
+        }
+
+        var endpoint = new Uri($"{baseUrl.TrimEnd('/')}/chat/completions");
+        using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json"),
+        };
+
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        }
+
+        using var resp = await httpClient.SendAsync(req, cancellationToken);
+        var raw = await resp.Content.ReadAsStringAsync(cancellationToken);
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException($"LLM endpoint returned {(int)resp.StatusCode}: {raw}");
+        }
+
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var choice = root.GetProperty("choices")[0].GetProperty("message");
+        var contents = new List<AIContent>();
+
+        if (choice.TryGetProperty("content", out var contentProp) && contentProp.ValueKind == JsonValueKind.String)
+        {
+            var text = contentProp.GetString();
+            if (!string.IsNullOrEmpty(text))
+            {
+                contents.Add(new TextContent(text));
+            }
+        }
+
+        if (choice.TryGetProperty("tool_calls", out var callsProp) && callsProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var call in callsProp.EnumerateArray())
+            {
+                var callId = call.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
+                var fn = call.GetProperty("function");
+                var fnName = fn.GetProperty("name").GetString() ?? string.Empty;
+                var argsRaw = fn.GetProperty("arguments").GetString() ?? "{}";
+                var argsDict = JsonSerializer.Deserialize<Dictionary<string, object?>>(argsRaw, JsonOptions)
+                    ?? new Dictionary<string, object?>();
+                contents.Add(new FunctionCallContent(callId, fnName, argsDict));
+            }
+        }
+
+        UsageDetails? usage = null;
+        if (root.TryGetProperty("usage", out var usageProp) && usageProp.ValueKind == JsonValueKind.Object)
+        {
+            usage = new UsageDetails
+            {
+                InputTokenCount = usageProp.TryGetProperty("prompt_tokens", out var pt) ? pt.GetInt64() : 0,
+                OutputTokenCount = usageProp.TryGetProperty("completion_tokens", out var ct) ? ct.GetInt64() : 0,
+                TotalTokenCount = usageProp.TryGetProperty("total_tokens", out var tt) ? tt.GetInt64() : 0,
+            };
+        }
+
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, contents))
+        {
+            ModelId = model,
+            Usage = usage,
+        };
+    }
+
+    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var response = await GetResponseAsync(messages, options, cancellationToken);
+        yield return new ChatResponseUpdate(ChatRole.Assistant, response.Text);
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose()
+    {
+    }
+}
+
+public sealed class DeterministicMockChatClient(Func<IReadOnlyList<ChatMessage>, ChatOptions?, ChatResponse>? responder = null)
+    : IChatClient
+{
+    public Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var list = messages.ToList();
+        if (responder is not null)
+        {
+            return Task.FromResult(responder(list, options));
+        }
+
+        var lastUser = list.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty;
+        var reply = $"[MockLLM] Triage determinista completado para: {(lastUser.Length > 120 ? lastUser[..120] : lastUser)}";
+        return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, reply))
+        {
+            ModelId = "mock-deterministic",
+            Usage = new UsageDetails { InputTokenCount = 50, OutputTokenCount = 25, TotalTokenCount = 75 },
+        });
+    }
+
+    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var response = await GetResponseAsync(messages, options, cancellationToken);
+        yield return new ChatResponseUpdate(ChatRole.Assistant, response.Text);
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose()
+    {
+    }
+}
+
+public interface IChatClientFactory
+{
+    IChatClient Create(string roleModel, TokenBudgetTracker? budget = null);
+}
+
+public sealed class ConfiguredChatClientFactory(
+    Microsoft.Extensions.Options.IOptions<LlmProviderOptions> options,
+    IHttpClientFactory httpClientFactory) : IChatClientFactory
+{
+    public IChatClient Create(string roleModel, TokenBudgetTracker? budget = null)
+    {
+        var opts = options.Value;
+        IChatClient inner = string.Equals(opts.Provider, "OpenAiCompatible", StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrWhiteSpace(opts.BaseUrl)
+            ? new OpenAiCompatibleChatClient(
+                httpClientFactory.CreateClient("llm-client"),
+                opts.BaseUrl,
+                opts.ApiKey,
+                roleModel)
+            : new DeterministicMockChatClient();
+
+        return budget is not null ? new BudgetedChatClient(inner, budget) : inner;
+    }
+}

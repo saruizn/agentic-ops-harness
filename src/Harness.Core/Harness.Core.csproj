@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Harness.Core</RootNamespace>
+    <AssemblyName>Harness.Core</AssemblyName>
+  </PropertyGroup>
+
+</Project>

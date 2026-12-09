@@ -1,0 +1,61 @@
+name: Run MCP Synthetic User Simulator
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Base URL of target MCP server (e.g. https://staging.example.com)"
+        required: true
+        type: string
+      scenarios_path:
+        description: "Path to YAML scenarios directory or file"
+        required: false
+        default: "scenarios"
+        type: string
+      model:
+        description: "LLM model for synthetic MCP user"
+        required: false
+        default: "gpt-4.1-mini"
+        type: string
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Run Simulator CLI
+        env:
+          SIMULATOR_TARGET_URL: ${{ inputs.target_url || vars.SIMULATOR_TARGET_URL }}
+          SIMULATOR_SCENARIOS_PATH: ${{ inputs.scenarios_path || vars.SIMULATOR_SCENARIOS_PATH || 'scenarios' }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'OpenAiCompatible' }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.openai.com/v1' }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_SIMULATOR_MODEL: ${{ inputs.model || vars.LLM_SIMULATOR_MODEL || 'gpt-4.1-mini' }}
+          CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
+          CONTROL_PLANE_INGEST_TOKEN: ${{ secrets.CONTROL_PLANE_INGEST_TOKEN }}
+        run: |
+          if [ -z "$SIMULATOR_TARGET_URL" ]; then
+            echo "SIMULATOR_TARGET_URL no configurado; omitiendo ejecución programada."
+            exit 0
+          fi
+          if [ ! -e "$SIMULATOR_SCENARIOS_PATH" ]; then
+            echo "Ruta de escenarios '$SIMULATOR_SCENARIOS_PATH' no encontrada; proporciona escenarios locales o vía checkout privado."
+            exit 0
+          fi
+          dotnet run --project src/Simulator.Cli/Simulator.Cli.csproj -- \
+            --target "$SIMULATOR_TARGET_URL" \
+            --scenarios "$SIMULATOR_SCENARIOS_PATH" \
+            --model "$LLM_SIMULATOR_MODEL" \
+            --output-markdown eval-summary.md
+
+      - name: Publish Eval Summary
+        if: always() && hashFiles('eval-summary.md') != ''
+        run: cat eval-summary.md >> "$GITHUB_STEP_SUMMARY"

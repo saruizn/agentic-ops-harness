@@ -1,0 +1,87 @@
+name: Run Implementer Agent (Ephemeral Sandbox)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_repository:
+        description: "Target GitHub repository (owner/repo)"
+        required: true
+        type: string
+      issue_number:
+        description: "Issue number to implement"
+        required: true
+        type: string
+      mode:
+        description: "FEATURE or BUG_TDD"
+        required: true
+        default: "FEATURE"
+        type: choice
+        options:
+          - FEATURE
+          - BUG_TDD
+      run_id:
+        description: "Control Plane RunId (GUID)"
+        required: false
+        type: string
+      max_iterations:
+        description: "Max LLM iterations"
+        required: false
+        default: "5"
+        type: string
+      token_budget:
+        description: "Max token budget"
+        required: false
+        default: "120000"
+        type: string
+      verify_cmd:
+        description: "Optional verification command override"
+        required: false
+        default: 'dotnet build && dotnet test --filter "Category=Unit|Category=Architecture"'
+        type: string
+
+jobs:
+  implement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+
+      - name: Checkout Target Repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.target_repository }}
+          token: ${{ secrets.TARGET_REPO_TOKEN }}
+          path: target
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Configure git identity for PR branch
+        working-directory: target
+        run: |
+          git config user.name "agentic-ops-implementer[bot]"
+          git config user.email "agentic-ops-implementer@users.noreply.github.com"
+
+      - name: Execute Implementer CLI
+        env:
+          GITHUB_TOKEN: ${{ secrets.TARGET_REPO_TOKEN }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'OpenAiCompatible' }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.openai.com/v1' }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_IMPLEMENTER_MODEL: ${{ vars.LLM_IMPLEMENTER_MODEL || 'gpt-4.1' }}
+          CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
+          CONTROL_PLANE_INGEST_TOKEN: ${{ secrets.CONTROL_PLANE_INGEST_TOKEN }}
+        run: |
+          dotnet run --project harness/src/Implementer.Cli/Implementer.Cli.csproj -- \
+            --repo "${{ inputs.target_repository }}" \
+            --issue "${{ inputs.issue_number }}" \
+            --mode "${{ inputs.mode }}" \
+            --run-id "${{ inputs.run_id }}" \
+            --workspace "$(pwd)/target" \
+            --max-iterations "${{ inputs.max_iterations }}" \
+            --token-budget "${{ inputs.token_budget }}" \
+            --verify-cmd "${{ inputs.verify_cmd }}"

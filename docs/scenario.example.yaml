@@ -1,0 +1,20 @@
+name: sample-mcp-self-correction
+repository: owner/target-repo
+description: Escenario genérico de ejemplo para evaluar lectura previa de Resources, autocorrección de errores [ERROR_CODE] y estado final en un servidor MCP.
+maxTurns: 10
+expectResourceReadBeforeWrite: true
+expectErrorRecovery: true
+actors:
+  - key: user1
+    userId: sim-user-1
+    displayName: User 1
+    email: user1@sim.local
+steps:
+  - actor: user1
+    prompt: "Consulta el estado actual mediante los Resources MCP disponibles y ejecuta la operación principal del dominio."
+assertions:
+  - actor: user1
+    resourceUri: "app://state/{{entityId}}"
+    jsonPath: "status"
+    operator: "equals"
+    expected: "ACTIVE"

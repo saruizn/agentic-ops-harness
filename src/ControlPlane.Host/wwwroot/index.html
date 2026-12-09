@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agentic Ops Harness — Control Plane</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --surface: #131a2e;
+      --border: #253152;
+      --text: #e6ecff;
+      --muted: #93a3c7;
+      --accent: #60a5fa;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 1.4rem; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
+    .card-value { font-size: 1.6rem; font-weight: 700; margin-top: 8px; }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 20px;
+      overflow-x: auto;
+    }
+    h2 { margin: 0 0 12px 0; font-size: 1.05rem; color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: #1e293b;
+    }
+    .badge.ok { background: rgba(52, 211, 153, 0.16); color: var(--ok); }
+    .badge.warn { background: rgba(251, 191, 36, 0.16); color: var(--warn); }
+    .badge.danger { background: rgba(248, 113, 113, 0.16); color: var(--danger); }
+    button {
+      background: var(--accent);
+      color: #09101d;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.danger { background: var(--danger); color: #fff; }
+    button.secondary { background: #263456; color: var(--text); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .actions { display: flex; gap: 10px; align-items: center; }
+    code { color: #a5b4fc; font-size: 0.82rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Agentic Ops Harness — Control Plane</h1>
+      <div class="subtitle">Sentinel (OTLP/CI) · Policy Gate · MCP Simulator Evals · Repo-Agnostic Control</div>
+    </div>
+    <div class="actions">
+      <button class="secondary" onclick="refreshDashboard()">Actualizar</button>
+      <button id="killSwitchBtn" class="danger" onclick="toggleKillSwitch()">Kill Switch: OFF</button>
+    </div>
+  </header>
+
+  <section class="cards">
+    <div class="card">
+      <div class="card-label">Estado Operativo</div>
+      <div class="card-value" id="statKillSwitch">—</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Ejecuciones Hoy</div>
+      <div class="card-value" id="statRunsToday">—</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Incidentes Activos</div>
+      <div class="card-value" id="statIncidents">—</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Último Eval MCP</div>
+      <div class="card-value" id="statLastEval">—</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Incidentes del Centinela &amp; Simulador UX</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Repo</th>
+          <th>Origen</th>
+          <th>Servicio / Operación</th>
+          <th>Tipo</th>
+          <th>Ocurrencias</th>
+          <th>Issue</th>
+          <th>Estado</th>
+          <th>Acción</th>
+        </tr>
+      </thead>
+      <tbody id="incidentsBody"></tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>Ejecuciones del Implementador (Agent Runs)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Repo / Issue</th>
+          <th>Modo</th>
+          <th>Estado</th>
+          <th>Aprobado por</th>
+          <th>Modelo</th>
+          <th>PR</th>
+          <th>Tokens (in/out)</th>
+          <th>Iteraciones</th>
+        </tr>
+      </thead>
+      <tbody id="runsBody"></tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>Evaluaciones del Simulador MCP (Agent-First UX)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Repo</th>
+          <th>Modelo</th>
+          <th>Escenarios</th>
+          <th>Completion</th>
+          <th>Resource-First</th>
+          <th>Autocorrección</th>
+          <th>Confused Calls</th>
+          <th>Tokens</th>
+        </tr>
+      </thead>
+      <tbody id="evalsBody"></tbody>
+    </table>
+  </section>
+
+  <script>
+    let currentState = null;
+
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+    }
+
+    async function refreshDashboard() {
+      const res = await fetch('/api/dashboard');
+      const data = await res.json();
+      currentState = data.state;
+
+      const ks = data.state.killSwitchEnabled;
+      document.getElementById('statKillSwitch').innerHTML = ks
+        ? '<span class="badge danger">KILL SWITCH ON</span>'
+        : '<span class="badge ok">ACTIVO</span>';
+      const ksBtn = document.getElementById('killSwitchBtn');
+      ksBtn.textContent = ks ? 'Desactivar Kill Switch' : 'Activar Kill Switch';
+      ksBtn.className = ks ? 'secondary' : 'danger';
+
+      document.getElementById('statRunsToday').textContent = `${data.runsToday} / ${data.dailyRunLimit}`;
+      const openInc = data.incidents.filter(i => i.status !== 'Resolved').length;
+      document.getElementById('statIncidents').textContent = String(openInc);
+
+      const lastEval = data.evalReports[0];
+      document.getElementById('statLastEval').textContent = lastEval
+        ? `${Math.round(lastEval.taskCompletionRate * 100)}%`
+        : 'Sin evals';
+
+      document.getElementById('incidentsBody').innerHTML = data.incidents.map(i => `
+        <tr>
+          <td><code>${esc(i.repository)}</code></td>
+          <td><span class="badge">${esc(i.source)}</span></td>
+          <td>${esc(i.serviceName)} / <code>${esc(i.requestName)}</code></td>
+          <td>${esc(i.exceptionType)}</td>
+          <td>${i.occurrenceCount}</td>
+          <td>${i.gitHubIssueNumber ? '#' + i.gitHubIssueNumber : '—'}</td>
+          <td><span class="badge ${i.status === 'Resolved' ? 'ok' : 'warn'}">${esc(i.status)}</span></td>
+          <td>
+            ${i.status !== 'Resolved' && i.gitHubIssueNumber
+              ? `<button onclick="approveFix('${esc(i.id)}')">Aprobar ai-fix</button>`
+              : '—'}
+          </td>
+        </tr>`).join('') || '<tr><td colspan="8">Sin incidentes registrados.</td></tr>';
+
+      document.getElementById('runsBody').innerHTML = data.runs.map(r => `
+        <tr>
+          <td><code>${esc(r.repository)}#${r.issueNumber}</code></td>
+          <td>${esc(r.mode)}</td>
+          <td><span class="badge ${r.status === 'Merged' ? 'ok' : (r.status === 'BlockedByPolicy' || r.status === 'NeedsHuman' ? 'danger' : 'warn')}">${esc(r.status)}</span></td>
+          <td>${esc(r.triggeredBy)}</td>
+          <td><code>${esc(r.modelUsed)}</code></td>
+          <td>${r.pullRequestNumber ? '#' + r.pullRequestNumber : '—'}</td>
+          <td>${r.promptTokens} / ${r.completionTokens}</td>
+          <td>${r.iterationsUsed}</td>
+        </tr>`).join('') || '<tr><td colspan="8">Sin ejecuciones todavía.</td></tr>';
+
+      document.getElementById('evalsBody').innerHTML = data.evalReports.map(e => `
+        <tr>
+          <td><code>${esc(e.repository)}</code></td>
+          <td><code>${esc(e.modelName)}</code></td>
+          <td>${e.passedScenarios}/${e.totalScenarios}</td>
+          <td><span class="badge ${e.taskCompletionRate >= 0.85 ? 'ok' : 'danger'}">${Math.round(e.taskCompletionRate * 100)}%</span></td>
+          <td>${Math.round(e.resourceFirstRate * 100)}%</td>
+          <td>${Math.round(e.selfCorrectionRate * 100)}%</td>
+          <td>${e.confusedToolCalls}</td>
+          <td>${e.totalTokens}</td>
+        </tr>`).join('') || '<tr><td colspan="8">Sin evaluaciones MCP todavía.</td></tr>';
+    }
+
+    async function toggleKillSwitch() {
+      const next = !(currentState?.killSwitchEnabled);
+      await fetch('/api/control/kill-switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: next, reason: next ? 'Activado manualmente desde Dashboard' : null, updatedBy: 'human-dashboard' })
+      });
+      await refreshDashboard();
+    }
+
+    async function approveFix(incidentId) {
+      const res = await fetch(`/api/incidents/${incidentId}/approve-fix`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      if (!res.ok) {
+        alert('No se pudo aprobar el fix.');
+      }
+      await refreshDashboard();
+    }
+
+    refreshDashboard();
+  </script>
+</body>
+</html>

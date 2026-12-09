@@ -1,0 +1,35 @@
+services:
+  control-plane:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.controlplane
+    ports:
+      - "8090:8090"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__HarnessDb: "Data Source=/app/data/harness.db"
+      Sentinel__IngestToken: "${SENTINEL_INGEST_TOKEN:-change-me-ingest-token}"
+      Sentinel__DefaultRepository: "${TARGET_REPOSITORY:-}"
+      GitHub__Token: "${GITHUB_TOKEN:-}"
+      GitHub__WebhookSecret: "${GITHUB_WEBHOOK_SECRET:-change-me-webhook-secret}"
+      GitHub__HarnessRepository: "${HARNESS_REPOSITORY:-}"
+      Llm__Provider: "${LLM_PROVIDER:-Mock}"
+      Llm__BaseUrl: "${LLM_BASE_URL:-https://api.openai.com/v1}"
+      Llm__ApiKey: "${LLM_API_KEY:-}"
+      Llm__SentinelModel: "${LLM_SENTINEL_MODEL:-gpt-4.1-mini}"
+      Llm__ImplementerModel: "${LLM_IMPLEMENTER_MODEL:-gpt-4.1}"
+      Policy__AllowedRepositories__0: "${TARGET_REPOSITORY:-}"
+      Policy__AllowedApprovers__0: "${ALLOWED_APPROVER:-}"
+      Policy__DailyRunLimit: "${DAILY_RUN_LIMIT:-10}"
+    volumes:
+      - harness_sqlite_data:/app/data
+    mem_limit: 256m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8090/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  harness_sqlite_data:

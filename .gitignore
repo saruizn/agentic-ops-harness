@@ -1,0 +1,20 @@
+bin/
+obj/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.db
+*.db-shm
+*.db-wal
+TestResults/
+artifacts/
+*.log
+.env
+
+# Environment-specific configuration and target-repo scenarios (never committed)
+scenarios/
+**/appsettings.json
+**/appsettings.*.json
+!**/appsettings.example.json

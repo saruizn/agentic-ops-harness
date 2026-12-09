@@ -1,0 +1,22 @@
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+
+COPY Directory.Build.props Directory.Packages.props global.json .editorconfig ./
+COPY src/Harness.Core/Harness.Core.csproj src/Harness.Core/
+COPY src/Harness.AI/Harness.AI.csproj src/Harness.AI/
+COPY src/Harness.GitHub/Harness.GitHub.csproj src/Harness.GitHub/
+COPY src/ControlPlane.Host/ControlPlane.Host.csproj src/ControlPlane.Host/
+
+RUN dotnet restore src/ControlPlane.Host/ControlPlane.Host.csproj
+
+COPY src/ src/
+RUN dotnet publish src/ControlPlane.Host/ControlPlane.Host.csproj -c Release -o /app/publish --no-restore
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+WORKDIR /app
+RUN mkdir -p /app/data
+COPY --from=build /app/publish .
+ENV ASPNETCORE_URLS=http://+:8090
+ENV ConnectionStrings__HarnessDb="Data Source=/app/data/harness.db"
+EXPOSE 8090
+ENTRYPOINT ["dotnet", "ControlPlane.Host.dll"]
