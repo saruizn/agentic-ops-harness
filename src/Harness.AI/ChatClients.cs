@@ -270,7 +270,7 @@ public sealed class DeterministicMockChatClient(Func<IReadOnlyList<ChatMessage>,
         }
 
         var lastUser = list.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty;
-        var reply = $"[MockLLM] Triage determinista completado para: {(lastUser.Length > 120 ? lastUser[..120] : lastUser)}";
+        var reply = $"Preliminary triage summary: {(lastUser.Length > 180 ? lastUser[..180] : lastUser)}";
         return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, reply))
         {
             ModelId = "mock-deterministic",

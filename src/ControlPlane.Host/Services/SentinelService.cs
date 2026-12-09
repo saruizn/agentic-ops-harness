@@ -353,13 +353,13 @@ public sealed class SentinelService(
         {
             using var client = chatClientFactory.Create(llmOptions.Value.SentinelModel, new TokenBudgetTracker(4_000));
             var prompt =
-                $"Analiza brevemente este incidente detectado por el Centinela y propón hipótesis + test TDD recomendado:\n" +
-                $"- Repo: {input.Repository}\n- Servicio: {input.ServiceName}\n- Operación: {input.RequestName}\n" +
-                $"- Excepción: {input.ExceptionType}\n- Detalle: {input.RawErrorMessage}\n- TraceId: {input.TraceId ?? "N/A"}";
+                $"Briefly analyze this incident and suggest the likely root cause plus a recommended regression test:\n" +
+                $"- Repository: {input.Repository}\n- Service: {input.ServiceName}\n- Operation: {input.RequestName}\n" +
+                $"- Error type: {input.ExceptionType}\n- Details: {input.RawErrorMessage}\n- TraceId: {input.TraceId ?? "N/A"}";
 
             var response = await client.GetResponseAsync(
                 [
-                    new ChatMessage(ChatRole.System, "Eres un ingeniero SRE conciso. Responde en español en máximo 5 líneas."),
+                    new ChatMessage(ChatRole.System, "You are a concise SRE engineer. Reply in plain English in at most 4 lines."),
                     new ChatMessage(ChatRole.User, prompt),
                 ],
                 cancellationToken: cancellationToken);
