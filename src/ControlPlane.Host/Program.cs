@@ -300,6 +300,7 @@ app.MapGet("/api/dashboard", async (
             i.RequestName,
             i.ExceptionType,
             i.Title,
+            i.Summary,
             i.Status.ToString(),
             i.OccurrenceCount,
             i.GitHubIssueNumber,
@@ -330,30 +331,51 @@ app.MapGet("/api/dashboard", async (
             r.CompletedAtUtc))
         .ToListAsync(ct);
 
-    var evals = await db.EvalRunReports
+    var evalEntities = await db.EvalRunReports
         .AsNoTracking()
+        .Include(e => e.Scenarios)
         .OrderByDescending(e => e.CreatedAtUtc)
         .Take(20)
-        .Select(e => new EvalRunReportDto(
-            e.Id,
-            e.Repository,
-            e.TargetEnvironmentUrl,
-            e.ModelName,
-            e.TotalScenarios,
-            e.PassedScenarios,
-            e.TaskCompletionRate,
-            e.ResourceFirstRate,
-            e.SelfCorrectionRate,
-            e.TotalToolCalls,
-            e.ConfusedToolCalls,
-            e.TotalTokens,
-            e.CreatedAtUtc))
         .ToListAsync(ct);
+
+    var evals = evalEntities.Select(e => new EvalRunReportDto(
+        e.Id,
+        e.Repository,
+        e.TargetEnvironmentUrl,
+        e.ModelName,
+        e.TotalScenarios,
+        e.PassedScenarios,
+        e.TaskCompletionRate,
+        e.ResourceFirstRate,
+        e.SelfCorrectionRate,
+        e.TotalToolCalls,
+        e.ConfusedToolCalls,
+        e.TotalTokens,
+        e.CreatedAtUtc,
+        e.Scenarios.Select(s => new EvalScenarioDto(
+            s.ScenarioName,
+            s.Passed,
+            s.ReadResourceBeforeWrite,
+            s.ToolCalls,
+            s.ErrorResponsesReceived,
+            s.RecoveredInOneTurn,
+            s.ConfusedCalls,
+            s.FailureReason)).ToList())).ToList();
+
+    var policy = policyOptions.Value;
+    var policySummary = new PolicySummaryDto(
+        policy.AllowedRepositories.ToList(),
+        policy.ProtectedPathPrefixes.ToList(),
+        policy.DailyRunLimit,
+        policy.DefaultTokenBudget,
+        policy.DefaultMaxIterations,
+        policy.MinEvalCompletionRate);
 
     return Results.Ok(new DashboardSnapshot(
         new ControlPlaneStateDto(state.KillSwitchEnabled, state.KillSwitchReason, state.UpdatedBy, state.UpdatedAtUtc),
         runsToday,
-        policyOptions.Value.DailyRunLimit,
+        policy.DailyRunLimit,
+        policySummary,
         incidents,
         runs,
         evals));

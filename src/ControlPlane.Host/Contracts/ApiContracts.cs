@@ -4,10 +4,19 @@ public sealed record KillSwitchUpdateRequest(bool Enabled, string? Reason, strin
 
 public sealed record ApproveIncidentFixRequest(string? Approver);
 
+public sealed record PolicySummaryDto(
+    IReadOnlyCollection<string> AllowedRepositories,
+    IReadOnlyCollection<string> ProtectedPathPrefixes,
+    int DailyRunLimit,
+    int DefaultTokenBudget,
+    int DefaultMaxIterations,
+    double MinEvalCompletionRate);
+
 public sealed record DashboardSnapshot(
     ControlPlaneStateDto State,
     int RunsToday,
     int DailyRunLimit,
+    PolicySummaryDto Policy,
     IReadOnlyCollection<IncidentDto> Incidents,
     IReadOnlyCollection<AgentRunDto> Runs,
     IReadOnlyCollection<EvalRunReportDto> EvalReports);
@@ -26,6 +35,7 @@ public sealed record IncidentDto(
     string RequestName,
     string ExceptionType,
     string Title,
+    string Summary,
     string Status,
     int OccurrenceCount,
     int? GitHubIssueNumber,
@@ -50,6 +60,16 @@ public sealed record AgentRunDto(
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset? CompletedAtUtc);
 
+public sealed record EvalScenarioDto(
+    string ScenarioName,
+    bool Passed,
+    bool ReadResourceBeforeWrite,
+    int ToolCalls,
+    int ErrorResponsesReceived,
+    int RecoveredInOneTurn,
+    int ConfusedCalls,
+    string? FailureReason);
+
 public sealed record EvalRunReportDto(
     Guid Id,
     string Repository,
@@ -63,4 +83,5 @@ public sealed record EvalRunReportDto(
     int TotalToolCalls,
     int ConfusedToolCalls,
     int TotalTokens,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    IReadOnlyCollection<EvalScenarioDto> Scenarios);

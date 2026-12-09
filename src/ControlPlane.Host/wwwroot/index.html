@@ -6,254 +6,1254 @@
   <title>Agentic Ops Harness — Control Plane</title>
   <style>
     :root {
-      --bg: #0b1020;
-      --surface: #131a2e;
-      --border: #253152;
-      --text: #e6ecff;
-      --muted: #93a3c7;
-      --accent: #60a5fa;
-      --ok: #34d399;
-      --warn: #fbbf24;
-      --danger: #f87171;
+      --bg: #09090b;
+      --surface: #111114;
+      --surface-2: #16161a;
+      --hover: #1b1b20;
+      --border: #242429;
+      --border-strong: #32323a;
+      --text: #f4f4f5;
+      --text-secondary: #a1a1aa;
+      --muted: #71717a;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --ok: #22c55e;
+      --ok-bg: rgba(34, 197, 94, 0.12);
+      --warn: #f59e0b;
+      --warn-bg: rgba(245, 158, 11, 0.13);
+      --danger: #ef4444;
+      --danger-bg: rgba(239, 68, 68, 0.14);
+      --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
+
     * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
     body {
-      margin: 0;
-      font-family: Inter, system-ui, -apple-system, sans-serif;
+      font-family: var(--sans);
       background: var(--bg);
       color: var(--text);
-      padding: 24px;
+      font-size: 13.5px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
     }
-    header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 16px;
-      margin-bottom: 24px;
-      padding-bottom: 16px;
-      border-bottom: 1px solid var(--border);
-    }
-    h1 { margin: 0; font-size: 1.4rem; }
-    .subtitle { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
-    .cards {
+
+    .app {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 16px;
-      margin-bottom: 24px;
+      grid-template-columns: 248px minmax(0, 1fr);
+      min-height: 100vh;
     }
-    .card {
+
+    /* Sidebar */
+    .sidebar {
+      background: #0c0c0f;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 12px;
+      gap: 16px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 6px;
+    }
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-logo {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: linear-gradient(135deg, #27272a, #18181b);
+      border: 1px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 12px;
+      letter-spacing: -0.04em;
+    }
+    .brand-title {
+      font-weight: 600;
+      font-size: 13.5px;
+      letter-spacing: -0.01em;
+    }
+    .version-pill {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 7px;
+    }
+
+    .repo-switcher {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+    }
+    .repo-switcher-label {
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      padding: 0 4px;
+    }
+    .repo-select {
+      width: 100%;
+      background: #09090b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 8px;
+      font-size: 12px;
+      font-family: var(--mono);
+      outline: none;
+      cursor: pointer;
+    }
+    .repo-select:focus { border-color: var(--border-strong); }
+
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      flex: 1;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: 7px;
+      color: var(--text-secondary);
+      background: transparent;
+      border: 1px solid transparent;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+      text-align: left;
+      width: 100%;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
+    }
+    .nav-item:hover { background: var(--hover); color: var(--text); }
+    .nav-item.active {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .nav-left { display: flex; align-items: center; gap: 9px; }
+    .nav-icon { width: 15px; height: 15px; opacity: 0.85; flex-shrink: 0; }
+    .nav-count {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      background: #1f1f24;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 1px 7px;
+      min-width: 22px;
+      text-align: center;
+    }
+
+    /* Kill Switch card in sidebar */
+    .killswitch-box {
+      padding: 11px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .killswitch-box.armed {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.08);
+    }
+    .ks-meta { display: flex; flex-direction: column; gap: 2px; }
+    .ks-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ks-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+    .killswitch-box.armed .ks-dot {
+      background: var(--danger);
+      box-shadow: 0 0 8px var(--danger);
+    }
+    .ks-sub { font-size: 11px; color: var(--muted); }
+
+    .switch {
+      position: relative;
+      width: 38px;
+      height: 22px;
+      background: #27272a;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      cursor: pointer;
+      transition: background 0.15s;
+      flex-shrink: 0;
+      padding: 0;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #e4e4e7;
+      transition: transform 0.15s;
+    }
+    .switch.on {
+      background: var(--danger);
+      border-color: var(--danger);
+    }
+    .switch.on::after {
+      transform: translateX(16px);
+      background: #ffffff;
+    }
+
+    /* Main Workspace */
+    .main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .topbar {
+      height: 58px;
+      border-bottom: 1px solid var(--border);
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: rgba(9, 9, 11, 0.85);
+      backdrop-filter: blur(8px);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .crumbs {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .crumb-path { font-size: 11px; color: var(--muted); }
+    .page-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .search-input {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      color: var(--text);
+      padding: 6px 11px;
+      font-size: 12.5px;
+      width: 240px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--border-strong); }
+    .search-input::placeholder { color: var(--muted); }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(34, 197, 94, 0.3);
+      background: var(--ok-bg);
+      color: #4ade80;
+    }
+    .status-pill.danger {
+      border-color: rgba(239, 68, 68, 0.45);
+      background: var(--danger-bg);
+      color: #f87171;
+    }
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .btn:hover { background: var(--hover); border-color: var(--border-strong); }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .content {
+      padding: 20px 24px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 1480px;
+      width: 100%;
+    }
+
+    /* KPI Row */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 16px;
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
     }
-    .card-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
-    .card-value { font-size: 1.6rem; font-weight: 700; margin-top: 8px; }
+    .kpi-label {
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+    .kpi-bottom {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .kpi-value {
+      font-size: 24px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      line-height: 1.1;
+    }
+    .kpi-value .sub {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .kpi-hint {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .sparkline { width: 72px; height: 24px; flex-shrink: 0; }
+    .bar-track {
+      height: 5px;
+      background: #232329;
+      border-radius: 999px;
+      overflow: hidden;
+      width: 84px;
+      margin-bottom: 4px;
+    }
+    .bar-fill {
+      height: 100%;
+      background: #a1a1aa;
+      border-radius: 999px;
+      transition: width 0.25s;
+    }
+
+    /* Master-Detail Split */
+    .split-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .pane + .pane { border-left: 1px solid var(--border); }
+
+    .pane-header {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .pane-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .filter-tabs {
+      display: inline-flex;
+      gap: 4px;
+    }
+    .filter-tab {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .filter-tab:hover { color: var(--text-secondary); background: var(--hover); }
+    .filter-tab.active { color: var(--text); background: #202026; font-weight: 500; }
+
+    .incident-list {
+      display: flex;
+      flex-direction: column;
+      max-height: 390px;
+      overflow-y: auto;
+    }
+    .incident-row {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: background 0.1s;
+    }
+    .incident-row:last-child { border-bottom: none; }
+    .incident-row:hover { background: var(--hover); }
+    .incident-row.selected {
+      background: #19191f;
+      box-shadow: inset 2px 0 0 var(--accent);
+    }
+    .inc-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .inc-id-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+    .sev-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .sev-dot.open { background: var(--danger); }
+    .sev-dot.issue { background: var(--warn); }
+    .sev-dot.resolved { background: var(--ok); }
+    .inc-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .inc-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-family: var(--mono);
+      border: 1px solid var(--border);
+      background: #18181c;
+      color: var(--text-secondary);
+    }
+    .chip.ok { background: var(--ok-bg); color: #4ade80; border-color: rgba(34, 197, 94, 0.28); }
+    .chip.warn { background: var(--warn-bg); color: #fbbf24; border-color: rgba(245, 158, 11, 0.3); }
+    .chip.danger { background: var(--danger-bg); color: #f87171; border-color: rgba(239, 68, 68, 0.32); }
+    .chip.accent { background: rgba(59, 130, 246, 0.14); color: #60a5fa; border-color: rgba(59, 130, 246, 0.32); }
+
+    /* Inspector */
+    .inspector-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      flex: 1;
+    }
+    .inspector-empty {
+      color: var(--muted);
+      padding: 40px 16px;
+      text-align: center;
+      font-size: 13px;
+    }
+    .triage-box {
+      background: #0c0c0f;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 13px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #d4d4d8;
+      white-space: pre-wrap;
+      line-height: 1.5;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    .policy-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .policy-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .policy-key {
+      font-family: var(--mono);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+    }
+    .inspector-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Full Panel Tables */
     .panel {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 18px;
-      margin-bottom: 20px;
-      overflow-x: auto;
+      overflow: hidden;
     }
-    h2 { margin: 0 0 12px 0; font-size: 1.05rem; color: var(--accent); }
-    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; }
-    .badge {
-      display: inline-block;
-      padding: 3px 8px;
-      border-radius: 999px;
-      font-size: 0.75rem;
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    th, td {
+      padding: 10px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
       font-weight: 600;
-      background: #1e293b;
+      background: #0e0e11;
     }
-    .badge.ok { background: rgba(52, 211, 153, 0.16); color: var(--ok); }
-    .badge.warn { background: rgba(251, 191, 36, 0.16); color: var(--warn); }
-    .badge.danger { background: rgba(248, 113, 113, 0.16); color: var(--danger); }
-    button {
-      background: var(--accent);
-      color: #09101d;
-      border: none;
+    tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: var(--hover); }
+    code {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: #c4b5fd;
+    }
+    .muted { color: var(--muted); }
+    .hidden { display: none !important; }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 24px;
+      background: #18181c;
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      padding: 10px 14px;
       border-radius: 8px;
-      padding: 8px 14px;
-      font-weight: 600;
-      cursor: pointer;
+      font-size: 12.5px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      z-index: 50;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 0.18s, transform 0.18s;
+      pointer-events: none;
     }
-    button.danger { background: var(--danger); color: #fff; }
-    button.secondary { background: #263456; color: var(--text); }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .actions { display: flex; gap: 10px; align-items: center; }
-    code { color: #a5b4fc; font-size: 0.82rem; }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 1080px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar { height: auto; position: static; border-right: none; border-bottom: 1px solid var(--border); }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .split-grid { grid-template-columns: 1fr; }
+      .pane + .pane { border-left: none; border-top: 1px solid var(--border); }
+    }
   </style>
 </head>
 <body>
-  <header>
-    <div>
-      <h1>Agentic Ops Harness — Control Plane</h1>
-      <div class="subtitle">Sentinel (OTLP/CI) · Policy Gate · MCP Simulator Evals · Repo-Agnostic Control</div>
-    </div>
-    <div class="actions">
-      <button class="secondary" onclick="refreshDashboard()">Actualizar</button>
-      <button id="killSwitchBtn" class="danger" onclick="toggleKillSwitch()">Kill Switch: OFF</button>
-    </div>
-  </header>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-left">
+          <div class="brand-logo">AO</div>
+          <div class="brand-title">Agentic Ops Harness</div>
+        </div>
+        <span class="version-pill">v1.0</span>
+      </div>
 
-  <section class="cards">
-    <div class="card">
-      <div class="card-label">Estado Operativo</div>
-      <div class="card-value" id="statKillSwitch">—</div>
-    </div>
-    <div class="card">
-      <div class="card-label">Ejecuciones Hoy</div>
-      <div class="card-value" id="statRunsToday">—</div>
-    </div>
-    <div class="card">
-      <div class="card-label">Incidentes Activos</div>
-      <div class="card-value" id="statIncidents">—</div>
-    </div>
-    <div class="card">
-      <div class="card-label">Último Eval MCP</div>
-      <div class="card-value" id="statLastEval">—</div>
-    </div>
-  </section>
+      <div class="repo-switcher">
+        <label class="repo-switcher-label" for="repoSelect">Repositorio</label>
+        <select id="repoSelect" class="repo-select" onchange="onRepoChange()">
+          <option value="ALL">All Repositories</option>
+        </select>
+      </div>
 
-  <section class="panel">
-    <h2>Incidentes del Centinela &amp; Simulador UX</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Repo</th>
-          <th>Origen</th>
-          <th>Servicio / Operación</th>
-          <th>Tipo</th>
-          <th>Ocurrencias</th>
-          <th>Issue</th>
-          <th>Estado</th>
-          <th>Acción</th>
-        </tr>
-      </thead>
-      <tbody id="incidentsBody"></tbody>
-    </table>
-  </section>
+      <nav class="nav" aria-label="Secciones">
+        <button class="nav-item active" data-view="overview" onclick="switchView('overview')">
+          <span class="nav-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+            Overview
+          </span>
+        </button>
+        <button class="nav-item" data-view="incidents" onclick="switchView('incidents')">
+          <span class="nav-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            Sentinel Incidents
+          </span>
+          <span class="nav-count" id="navIncidentsCount">0</span>
+        </button>
+        <button class="nav-item" data-view="runs" onclick="switchView('runs')">
+          <span class="nav-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            Agent Runs
+          </span>
+          <span class="nav-count" id="navRunsCount">0</span>
+        </button>
+        <button class="nav-item" data-view="evals" onclick="switchView('evals')">
+          <span class="nav-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            MCP Evals
+          </span>
+          <span class="nav-count" id="navEvalsCount">0</span>
+        </button>
+        <button class="nav-item" data-view="policy" onclick="switchView('policy')">
+          <span class="nav-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            Policy Gate
+          </span>
+        </button>
+      </nav>
 
-  <section class="panel">
-    <h2>Ejecuciones del Implementador (Agent Runs)</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Repo / Issue</th>
-          <th>Modo</th>
-          <th>Estado</th>
-          <th>Aprobado por</th>
-          <th>Modelo</th>
-          <th>PR</th>
-          <th>Tokens (in/out)</th>
-          <th>Iteraciones</th>
-        </tr>
-      </thead>
-      <tbody id="runsBody"></tbody>
-    </table>
-  </section>
+      <div class="killswitch-box" id="killSwitchBox">
+        <div class="ks-meta">
+          <div class="ks-title"><span class="ks-dot"></span> Kill Switch</div>
+          <div class="ks-sub" id="ksSubLabel">Desactivado · Seguro</div>
+        </div>
+        <button id="killSwitchToggle" class="switch" aria-label="Alternar Kill Switch" onclick="toggleKillSwitch()"></button>
+      </div>
+    </aside>
 
-  <section class="panel">
-    <h2>Evaluaciones del Simulador MCP (Agent-First UX)</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Repo</th>
-          <th>Modelo</th>
-          <th>Escenarios</th>
-          <th>Completion</th>
-          <th>Resource-First</th>
-          <th>Autocorrección</th>
-          <th>Confused Calls</th>
-          <th>Tokens</th>
-        </tr>
-      </thead>
-      <tbody id="evalsBody"></tbody>
-    </table>
-  </section>
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs">
+          <div class="crumb-path" id="breadcrumb">Overview / Sentinel &amp; MCP Incidents</div>
+          <div class="page-title" id="pageTitle">Control Plane</div>
+        </div>
+        <div class="topbar-right">
+          <input id="searchInput" class="search-input" type="search" placeholder="Filtrar incidentes, trazas, runs..." oninput="render()" />
+          <button class="btn" onclick="refreshDashboard()">Actualizar</button>
+          <span id="statusPill" class="status-pill"><span class="status-dot"></span> OPERATIONAL</span>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- OVERVIEW & INCIDENTS KPIs -->
+        <section id="kpiSection" class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Daily Runs</div>
+            <div class="kpi-bottom">
+              <div>
+                <div class="kpi-value" id="kpiRuns">0 <span class="sub">/ 10</span></div>
+                <div class="kpi-hint" id="kpiRunsHint">0% cuota diaria usada</div>
+              </div>
+              <svg class="sparkline" id="sparkRuns" viewBox="0 0 72 24"></svg>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Active Incidents</div>
+            <div class="kpi-bottom">
+              <div>
+                <div class="kpi-value" id="kpiIncidents">0</div>
+                <div class="kpi-hint" id="kpiIncidentsHint">Sin incidentes abiertos</div>
+              </div>
+              <svg class="sparkline" id="sparkIncidents" viewBox="0 0 72 24"></svg>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">MCP Task Completion</div>
+            <div class="kpi-bottom">
+              <div>
+                <div class="kpi-value" id="kpiEval">—</div>
+                <div class="kpi-hint" id="kpiEvalHint">Sin evaluaciones aún</div>
+              </div>
+              <svg class="sparkline" id="sparkEval" viewBox="0 0 72 24"></svg>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Token Budget</div>
+            <div class="kpi-bottom">
+              <div>
+                <div class="kpi-value" id="kpiTokens">0 <span class="sub">/ 120k</span></div>
+                <div class="kpi-hint" id="kpiTokensHint">0% consumido</div>
+              </div>
+              <div class="bar-track"><div class="bar-fill" id="kpiTokensBar" style="width: 0%"></div></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- MASTER-DETAIL INCIDENTS (shown in Overview & Incidents) -->
+        <section id="incidentsSplitSection" class="split-grid">
+          <div class="pane">
+            <div class="pane-header">
+              <span class="pane-title">Sentinel &amp; MCP UX Incidents</span>
+              <div class="filter-tabs">
+                <button class="filter-tab active" data-inc-filter="ALL" onclick="setIncidentFilter('ALL')">All</button>
+                <button class="filter-tab" data-inc-filter="OPEN" onclick="setIncidentFilter('OPEN')">Open</button>
+                <button class="filter-tab" data-inc-filter="RESOLVED" onclick="setIncidentFilter('RESOLVED')">Resolved</button>
+              </div>
+            </div>
+            <div class="incident-list" id="incidentList"></div>
+          </div>
+
+          <div class="pane">
+            <div class="pane-header">
+              <span class="pane-title" id="inspectorHeader">Inspector de Incidente</span>
+              <span id="inspectorBadge"></span>
+            </div>
+            <div class="inspector-body" id="inspectorBody">
+              <div class="inspector-empty">Selecciona un incidente para inspeccionar su triage, traza OTel y estado del Policy Gate.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- MCP AGENT-FIRST UX METRICS SUMMARY (shown in Overview) -->
+        <section id="uxMetricsSection" class="panel">
+          <div class="pane-header">
+            <span class="pane-title">MCP Simulator Agent-First UX Metrics</span>
+            <span class="muted" id="uxMetricsMeta">Sin evaluaciones registradas</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Metric Name</th>
+                  <th>Value</th>
+                  <th>Target</th>
+                  <th>Trend</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="uxMetricsBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- AGENT RUNS TABLE (shown in Overview compact or Runs full) -->
+        <section id="runsSection" class="panel">
+          <div class="pane-header">
+            <span class="pane-title">Implementer Agent Runs</span>
+            <span class="muted" id="runsMeta">0 ejecuciones</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Repo / Issue</th>
+                  <th>Mode</th>
+                  <th>Status</th>
+                  <th>Approved By</th>
+                  <th>Model</th>
+                  <th>PR</th>
+                  <th>Tokens (in/out)</th>
+                  <th>Iterations</th>
+                </tr>
+              </thead>
+              <tbody id="runsBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- MCP EVALS DETAIL VIEW (shown in Evals tab) -->
+        <section id="evalsDetailSection" class="panel hidden">
+          <div class="pane-header">
+            <span class="pane-title">MCP Simulator Scenario Matrix &amp; History</span>
+            <span class="muted" id="evalsDetailMeta">0 reportes</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Repository</th>
+                  <th>Model</th>
+                  <th>Scenario</th>
+                  <th>Result</th>
+                  <th>Resource-First</th>
+                  <th>Tool Calls</th>
+                  <th>Errors / 1-Turn Recovery</th>
+                  <th>Confused</th>
+                </tr>
+              </thead>
+              <tbody id="evalsDetailBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- POLICY GATE VIEW (shown in Policy tab) -->
+        <section id="policySection" class="panel hidden">
+          <div class="pane-header">
+            <span class="pane-title">Policy Gate &amp; Active Guardrails</span>
+            <span class="chip ok">ENFORCING</span>
+          </div>
+          <div style="padding: 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px;" id="policyBody"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast"></div>
 
   <script>
-    let currentState = null;
+    let snapshot = null;
+    let activeView = 'overview';
+    let selectedRepo = 'ALL';
+    let incidentFilter = 'ALL';
+    let selectedIncidentId = null;
 
     function esc(v) {
-      return String(v ?? '').replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+      return String(v ?? '').replace(/[&<>"']/g, s => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s]));
+    }
+
+    function fmtK(n) {
+      return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n ?? 0);
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 2800);
+    }
+
+    function buildSparkline(values, color) {
+      const pts = values && values.length >= 2 ? values : [0, 0];
+      const max = Math.max(...pts, 1);
+      const min = Math.min(...pts, 0);
+      const range = Math.max(max - min, 1);
+      const stepX = 68 / Math.max(pts.length - 1, 1);
+      const coords = pts.map((v, i) => {
+        const x = (2 + i * stepX).toFixed(1);
+        const y = (20 - ((v - min) / range) * 16).toFixed(1);
+        return `${x},${y}`;
+      });
+      const last = coords[coords.length - 1].split(',');
+      return `<polyline fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${coords.join(' ')}"/><circle cx="${last[0]}" cy="${last[1]}" r="2.2" fill="${color}"/>`;
+    }
+
+    function populateRepoSelect() {
+      if (!snapshot) return;
+      const repos = new Set(snapshot.policy?.allowedRepositories || []);
+      snapshot.incidents.forEach(i => repos.add(i.repository));
+      snapshot.runs.forEach(r => repos.add(r.repository));
+      snapshot.evalReports.forEach(e => repos.add(e.repository));
+
+      const select = document.getElementById('repoSelect');
+      const current = selectedRepo;
+      select.innerHTML = '<option value="ALL">All Repositories</option>' +
+        Array.from(repos).filter(Boolean).sort().map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
+      select.value = Array.from(select.options).some(o => o.value === current) ? current : 'ALL';
+      selectedRepo = select.value;
+    }
+
+    function onRepoChange() {
+      selectedRepo = document.getElementById('repoSelect').value;
+      render();
+    }
+
+    function setIncidentFilter(f) {
+      incidentFilter = f;
+      document.querySelectorAll('.filter-tab').forEach(b => b.classList.toggle('active', b.dataset.incFilter === f));
+      render();
+    }
+
+    function switchView(view) {
+      activeView = view;
+      document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+
+      const titles = {
+        overview: ['Overview / Sentinel & MCP Incidents', 'Control Plane'],
+        incidents: ['Operations / Sentinel Incidents', 'Sentinel & MCP UX Incidents'],
+        runs: ['Automation / Implementer Agent Runs', 'Agent Runs'],
+        evals: ['Quality / MCP Synthetic Simulator', 'MCP Agent-First UX Evals'],
+        policy: ['Governance / Guardrails', 'Policy Gate & Budgets'],
+      };
+      document.getElementById('breadcrumb').textContent = titles[view][0];
+      document.getElementById('pageTitle').textContent = titles[view][1];
+
+      document.getElementById('kpiSection').classList.toggle('hidden', view === 'policy');
+      document.getElementById('incidentsSplitSection').classList.toggle('hidden', !(view === 'overview' || view === 'incidents'));
+      document.getElementById('uxMetricsSection').classList.toggle('hidden', view !== 'overview');
+      document.getElementById('runsSection').classList.toggle('hidden', !(view === 'overview' || view === 'runs'));
+      document.getElementById('evalsDetailSection').classList.toggle('hidden', view !== 'evals');
+      document.getElementById('policySection').classList.toggle('hidden', view !== 'policy');
+      render();
+    }
+
+    function selectIncident(id) {
+      selectedIncidentId = id;
+      render();
+    }
+
+    function matchesSearch(text) {
+      const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+      return !q || String(text || '').toLowerCase().includes(q);
+    }
+
+    function render() {
+      if (!snapshot) return;
+
+      const byRepo = (item) => selectedRepo === 'ALL' || item.repository === selectedRepo;
+      const incidentsAll = snapshot.incidents.filter(byRepo);
+      const runs = snapshot.runs.filter(byRepo).filter(r => matchesSearch(`${r.repository} #${r.issueNumber} ${r.mode} ${r.status} ${r.modelUsed} ${r.triggeredBy}`));
+      const evals = snapshot.evalReports.filter(byRepo);
+
+      // Kill Switch & Status Pill
+      const ks = snapshot.state.killSwitchEnabled;
+      document.getElementById('killSwitchBox').classList.toggle('armed', ks);
+      document.getElementById('killSwitchToggle').classList.toggle('on', ks);
+      document.getElementById('ksSubLabel').textContent = ks ? 'ACTIVADO · Bloqueando runs' : 'Desactivado · Seguro';
+
+      const pill = document.getElementById('statusPill');
+      pill.className = ks ? 'status-pill danger' : 'status-pill';
+      pill.innerHTML = ks
+        ? '<span class="status-dot"></span> KILL SWITCH ACTIVE'
+        : '<span class="status-dot"></span> OPERATIONAL';
+
+      // Nav counters
+      const openIncidents = incidentsAll.filter(i => i.status !== 'Resolved');
+      document.getElementById('navIncidentsCount').textContent = String(openIncidents.length);
+      document.getElementById('navRunsCount').textContent = String(runs.length);
+      document.getElementById('navEvalsCount').textContent = String(evals.length);
+
+      // KPIs
+      const dailyPct = snapshot.dailyRunLimit > 0 ? Math.round((snapshot.runsToday / snapshot.dailyRunLimit) * 100) : 0;
+      document.getElementById('kpiRuns').innerHTML = `${snapshot.runsToday} <span class="sub">/ ${snapshot.dailyRunLimit}</span>`;
+      document.getElementById('kpiRunsHint').textContent = `${dailyPct}% cuota diaria usada`;
+      document.getElementById('sparkRuns').innerHTML = buildSparkline([0, 1, Math.max(1, snapshot.runsToday - 1), snapshot.runsToday], '#a1a1aa');
+
+      document.getElementById('kpiIncidents').textContent = String(openIncidents.length);
+      const otlpCount = openIncidents.filter(i => i.source === 'Otlp').length;
+      const mcpCount = openIncidents.filter(i => i.source === 'McpSimulator').length;
+      document.getElementById('kpiIncidentsHint').textContent = openIncidents.length
+        ? `${otlpCount} OTLP · ${mcpCount} MCP UX`
+        : 'Sin incidentes abiertos';
+      document.getElementById('sparkIncidents').innerHTML = buildSparkline(
+        incidentsAll.slice().reverse().map(i => i.occurrenceCount),
+        openIncidents.length > 0 ? '#f59e0b' : '#22c55e'
+      );
+
+      const latestEval = evals[0];
+      if (latestEval) {
+        const compPct = Math.round(latestEval.taskCompletionRate * 100);
+        document.getElementById('kpiEval').textContent = `${compPct}%`;
+        document.getElementById('kpiEvalHint').textContent = `${latestEval.passedScenarios}/${latestEval.totalScenarios} escenarios · ${latestEval.modelName}`;
+        document.getElementById('sparkEval').innerHTML = buildSparkline(
+          evals.slice().reverse().map(e => Math.round(e.taskCompletionRate * 100)),
+          latestEval.taskCompletionRate >= (snapshot.policy?.minEvalCompletionRate ?? 0.85) ? '#22c55e' : '#f59e0b'
+        );
+      } else {
+        document.getElementById('kpiEval').textContent = '—';
+        document.getElementById('kpiEvalHint').textContent = 'Sin evaluaciones aún';
+        document.getElementById('sparkEval').innerHTML = buildSparkline([0, 0], '#52525b');
+      }
+
+      const budget = snapshot.policy?.defaultTokenBudget || 120000;
+      const totalTokens = runs.reduce((acc, r) => acc + (r.promptTokens || 0) + (r.completionTokens || 0), 0) +
+        (latestEval ? latestEval.totalTokens : 0);
+      const tokenPct = Math.min(100, Math.round((totalTokens / budget) * 100));
+      document.getElementById('kpiTokens').innerHTML = `${fmtK(totalTokens)} <span class="sub">/ ${fmtK(budget)}</span>`;
+      document.getElementById('kpiTokensHint').textContent = `${tokenPct}% del presupuesto de referencia`;
+      document.getElementById('kpiTokensBar').style.width = `${tokenPct}%`;
+
+      // Incidents list
+      const filteredIncidents = incidentsAll.filter(i => {
+        if (incidentFilter === 'OPEN' && i.status === 'Resolved') return false;
+        if (incidentFilter === 'RESOLVED' && i.status !== 'Resolved') return false;
+        return matchesSearch(`${i.repository} ${i.serviceName} ${i.requestName} ${i.exceptionType} ${i.title} ${i.sampleTraceId}`);
+      });
+
+      if (!selectedIncidentId || !filteredIncidents.some(i => i.id === selectedIncidentId)) {
+        selectedIncidentId = filteredIncidents[0]?.id ?? null;
+      }
+
+      document.getElementById('incidentList').innerHTML = filteredIncidents.length
+        ? filteredIncidents.map(i => {
+            const dotClass = i.status === 'Resolved' ? 'resolved' : (i.source === 'McpSimulator' ? 'open' : 'issue');
+            return `
+              <div class="incident-row ${i.id === selectedIncidentId ? 'selected' : ''}" onclick="selectIncident('${esc(i.id)}')">
+                <div class="inc-top">
+                  <div class="inc-id-group">
+                    <span class="sev-dot ${dotClass}"></span>
+                    <span>${i.gitHubIssueNumber ? '#' + i.gitHubIssueNumber : 'SIN ISSUE'}</span>
+                    <span>·</span>
+                    <span>${esc(i.repository)}</span>
+                  </div>
+                  <span class="chip ${i.status === 'Resolved' ? 'ok' : 'warn'}">${esc(i.status)}</span>
+                </div>
+                <div class="inc-title">${esc(i.serviceName)} / ${esc(i.requestName)} — ${esc(i.exceptionType)}</div>
+                <div class="inc-meta">
+                  <span class="chip">${esc(i.source)}</span>
+                  <span>${i.occurrenceCount} ocurrencia(s)</span>
+                  ${i.sampleTraceId ? `<span>· trace <code>${esc(i.sampleTraceId.slice(0, 12))}…</code></span>` : ''}
+                </div>
+              </div>`;
+          }).join('')
+        : '<div class="inspector-empty">Sin incidentes para los filtros actuales.</div>';
+
+      // Inspector
+      const sel = filteredIncidents.find(i => i.id === selectedIncidentId);
+      if (sel) {
+        document.getElementById('inspectorHeader').textContent =
+          `Incident ${sel.gitHubIssueNumber ? '#' + sel.gitHubIssueNumber : ''} · ${sel.exceptionType}`;
+        document.getElementById('inspectorBadge').innerHTML = sel.status === 'Resolved'
+          ? '<span class="chip ok">RESOLVED</span>'
+          : '<span class="chip danger">AWAITING HUMAN APPROVAL</span>';
+
+        const canApprove = sel.status !== 'Resolved' && Boolean(sel.gitHubIssueNumber) && !ks;
+        document.getElementById('inspectorBody').innerHTML = `
+          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+            <span class="chip accent">${esc(sel.repository)}</span>
+            <span class="chip">${esc(sel.source)}</span>
+            <span class="chip">${esc(sel.serviceName)} / ${esc(sel.requestName)}</span>
+            ${sel.sampleTraceId ? `<span class="chip">trace:${esc(sel.sampleTraceId)}</span>` : ''}
+          </div>
+          <div>
+            <div class="kpi-label" style="margin-bottom:6px;">Diagnóstico / Triage del Centinela</div>
+            <div class="triage-box">${esc(sel.summary || sel.title)}</div>
+          </div>
+          <div class="policy-list">
+            <div class="kpi-label">Policy Gate Status</div>
+            <div class="policy-item">
+              <span class="policy-key">POLICY: human-in-loop-approval</span>
+              <span class="chip ${sel.status === 'Resolved' ? 'ok' : 'warn'}">${sel.status === 'Resolved' ? 'Resolved' : 'Manual ai-fix required'}</span>
+            </div>
+            <div class="policy-item">
+              <span class="policy-key">POLICY: protected-paths-locked</span>
+              <span class="chip ok">Verified (${(snapshot.policy?.protectedPathPrefixes || []).length} rules)</span>
+            </div>
+            <div class="policy-item">
+              <span class="policy-key">POLICY: tdd-regression-required</span>
+              <span class="chip ok">BUG_TDD Enforced</span>
+            </div>
+          </div>
+          <div class="inspector-actions">
+            <button class="btn primary" ${canApprove ? '' : 'disabled'} onclick="approveFix('${esc(sel.id)}')">
+              Approve ai-fix (TDD)
+            </button>
+            <span class="muted" style="font-size:11.5px;">
+              ${ks ? 'Bloqueado por Kill Switch' : (sel.status === 'Resolved' ? 'Incidente ya resuelto' : 'Despacha Implementer en sandbox efímero')}
+            </span>
+          </div>`;
+      } else {
+        document.getElementById('inspectorHeader').textContent = 'Inspector de Incidente';
+        document.getElementById('inspectorBadge').innerHTML = '';
+        document.getElementById('inspectorBody').innerHTML =
+          '<div class="inspector-empty">Selecciona un incidente para inspeccionar su triage, traza OTel y estado del Policy Gate.</div>';
+      }
+
+      // UX Metrics summary table (Overview)
+      if (latestEval) {
+        const minTarget = Math.round((snapshot.policy?.minEvalCompletionRate ?? 0.85) * 100);
+        document.getElementById('uxMetricsMeta').textContent =
+          `Último eval: ${latestEval.repository} · ${latestEval.modelName} · ${latestEval.totalTokens} tokens`;
+        const rows = [
+          {
+            name: 'Task Completion Rate',
+            val: `${Math.round(latestEval.taskCompletionRate * 100)}%`,
+            target: `>= ${minTarget}%`,
+            series: evals.slice().reverse().map(e => Math.round(e.taskCompletionRate * 100)),
+            status: latestEval.taskCompletionRate >= (snapshot.policy?.minEvalCompletionRate ?? 0.85) ? 'PASS' : 'WARN',
+          },
+          {
+            name: 'Resource-First Execution Rate',
+            val: `${Math.round(latestEval.resourceFirstRate * 100)}%`,
+            target: '>= 95%',
+            series: evals.slice().reverse().map(e => Math.round(e.resourceFirstRate * 100)),
+            status: latestEval.resourceFirstRate >= 0.95 ? 'PASS' : 'WARN',
+          },
+          {
+            name: '1-Turn Self-Correction Rate',
+            val: `${Math.round(latestEval.selfCorrectionRate * 100)}%`,
+            target: '>= 80%',
+            series: evals.slice().reverse().map(e => Math.round(e.selfCorrectionRate * 100)),
+            status: latestEval.selfCorrectionRate >= 0.8 ? 'PASS' : 'WARN',
+          },
+          {
+            name: 'Confused Calls / Hallucinated Tools',
+            val: String(latestEval.confusedToolCalls),
+            target: '0',
+            series: evals.slice().reverse().map(e => e.confusedToolCalls),
+            status: latestEval.confusedToolCalls === 0 ? 'PASS' : 'WARN',
+          },
+        ];
+
+        document.getElementById('uxMetricsBody').innerHTML = rows.map(r => `
+          <tr>
+            <td style="font-weight:500;">${esc(r.name)}</td>
+            <td style="font-family:var(--mono); font-weight:600;">${esc(r.val)}</td>
+            <td class="muted" style="font-family:var(--mono);">${esc(r.target)}</td>
+            <td><svg class="sparkline" viewBox="0 0 72 24">${buildSparkline(r.series, r.status === 'PASS' ? '#22c55e' : '#f59e0b')}</svg></td>
+            <td><span class="chip ${r.status === 'PASS' ? 'ok' : 'warn'}">${r.status}</span></td>
+          </tr>`).join('');
+      } else {
+        document.getElementById('uxMetricsMeta').textContent = 'Sin evaluaciones registradas';
+        document.getElementById('uxMetricsBody').innerHTML =
+          '<tr><td colspan="5" class="muted" style="text-align:center; padding:22px;">Ejecuta Simulator.Cli contra un servidor MCP para poblar las métricas Agent-First UX.</td></tr>';
+      }
+
+      // Agent Runs table
+      document.getElementById('runsMeta').textContent = `${runs.length} ejecución(es)`;
+      document.getElementById('runsBody').innerHTML = runs.length
+        ? runs.map(r => {
+            const statusCls = r.status === 'Merged' ? 'ok' : (r.status === 'BlockedByPolicy' || r.status === 'NeedsHuman' ? 'danger' : 'warn');
+            return `
+              <tr>
+                <td><code>${esc(r.repository)}#${r.issueNumber}</code></td>
+                <td><span class="chip accent">${esc(r.mode)}</span></td>
+                <td><span class="chip ${statusCls}">${esc(r.status)}</span></td>
+                <td>${esc(r.triggeredBy)}</td>
+                <td><code>${esc(r.modelUsed)}</code></td>
+                <td>${r.pullRequestNumber ? '#' + r.pullRequestNumber : '—'}</td>
+                <td style="font-family:var(--mono);">${r.promptTokens} / ${r.completionTokens}</td>
+                <td style="font-family:var(--mono);">${r.iterationsUsed}</td>
+              </tr>`;
+          }).join('')
+        : '<tr><td colspan="8" class="muted" style="text-align:center; padding:22px;">Sin ejecuciones del Implementador todavía.</td></tr>';
+
+      // Evals Scenario Matrix (Evals tab)
+      document.getElementById('evalsDetailMeta').textContent = `${evals.length} reporte(s)`;
+      const scenarioRows = evals.flatMap(e => (e.scenarios || []).map(s => ({ e, s })));
+      document.getElementById('evalsDetailBody').innerHTML = scenarioRows.length
+        ? scenarioRows.map(({ e, s }) => `
+            <tr>
+              <td><code>${esc(e.repository)}</code></td>
+              <td><code>${esc(e.modelName)}</code></td>
+              <td style="font-weight:500;">${esc(s.scenarioName)}</td>
+              <td><span class="chip ${s.passed ? 'ok' : 'danger'}">${s.passed ? 'PASS' : 'FAIL'}</span></td>
+              <td><span class="chip ${s.readResourceBeforeWrite ? 'ok' : 'warn'}">${s.readResourceBeforeWrite ? 'Yes' : 'No'}</span></td>
+              <td style="font-family:var(--mono);">${s.toolCalls}</td>
+              <td style="font-family:var(--mono);">${s.errorResponsesReceived} / ${s.recoveredInOneTurn}</td>
+              <td style="font-family:var(--mono);">${s.confusedCalls}</td>
+            </tr>`).join('')
+        : '<tr><td colspan="8" class="muted" style="text-align:center; padding:22px;">Sin escenarios ejecutados todavía.</td></tr>';
+
+      // Policy Gate tab
+      const pol = snapshot.policy;
+      document.getElementById('policyBody').innerHTML = pol ? `
+        <div class="kpi-card">
+          <div class="kpi-label">Allowed Repositories (${pol.allowedRepositories.length})</div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            ${pol.allowedRepositories.length
+              ? pol.allowedRepositories.map(r => `<span class="chip accent">${esc(r)}</span>`).join('')
+              : '<span class="muted">Abierto (sin restricción configurada)</span>'}
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Protected Paths (Edit-Blocked)</div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            ${pol.protectedPathPrefixes.map(p => `<span class="chip danger">${esc(p)}</span>`).join('')}
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Execution Guardrails</div>
+          <div class="policy-list">
+            <div class="policy-item"><span class="policy-key">Daily Run Limit</span><span>${pol.dailyRunLimit} / día</span></div>
+            <div class="policy-item"><span class="policy-key">Token Budget / Run</span><span>${fmtK(pol.defaultTokenBudget)} tokens</span></div>
+            <div class="policy-item"><span class="policy-key">Max Iterations</span><span>${pol.defaultMaxIterations}</span></div>
+            <div class="policy-item"><span class="policy-key">Min MCP Eval Score</span><span>${Math.round(pol.minEvalCompletionRate * 100)}%</span></div>
+          </div>
+        </div>` : '';
     }
 
     async function refreshDashboard() {
       const res = await fetch('/api/dashboard');
-      const data = await res.json();
-      currentState = data.state;
-
-      const ks = data.state.killSwitchEnabled;
-      document.getElementById('statKillSwitch').innerHTML = ks
-        ? '<span class="badge danger">KILL SWITCH ON</span>'
-        : '<span class="badge ok">ACTIVO</span>';
-      const ksBtn = document.getElementById('killSwitchBtn');
-      ksBtn.textContent = ks ? 'Desactivar Kill Switch' : 'Activar Kill Switch';
-      ksBtn.className = ks ? 'secondary' : 'danger';
-
-      document.getElementById('statRunsToday').textContent = `${data.runsToday} / ${data.dailyRunLimit}`;
-      const openInc = data.incidents.filter(i => i.status !== 'Resolved').length;
-      document.getElementById('statIncidents').textContent = String(openInc);
-
-      const lastEval = data.evalReports[0];
-      document.getElementById('statLastEval').textContent = lastEval
-        ? `${Math.round(lastEval.taskCompletionRate * 100)}%`
-        : 'Sin evals';
-
-      document.getElementById('incidentsBody').innerHTML = data.incidents.map(i => `
-        <tr>
-          <td><code>${esc(i.repository)}</code></td>
-          <td><span class="badge">${esc(i.source)}</span></td>
-          <td>${esc(i.serviceName)} / <code>${esc(i.requestName)}</code></td>
-          <td>${esc(i.exceptionType)}</td>
-          <td>${i.occurrenceCount}</td>
-          <td>${i.gitHubIssueNumber ? '#' + i.gitHubIssueNumber : '—'}</td>
-          <td><span class="badge ${i.status === 'Resolved' ? 'ok' : 'warn'}">${esc(i.status)}</span></td>
-          <td>
-            ${i.status !== 'Resolved' && i.gitHubIssueNumber
-              ? `<button onclick="approveFix('${esc(i.id)}')">Aprobar ai-fix</button>`
-              : '—'}
-          </td>
-        </tr>`).join('') || '<tr><td colspan="8">Sin incidentes registrados.</td></tr>';
-
-      document.getElementById('runsBody').innerHTML = data.runs.map(r => `
-        <tr>
-          <td><code>${esc(r.repository)}#${r.issueNumber}</code></td>
-          <td>${esc(r.mode)}</td>
-          <td><span class="badge ${r.status === 'Merged' ? 'ok' : (r.status === 'BlockedByPolicy' || r.status === 'NeedsHuman' ? 'danger' : 'warn')}">${esc(r.status)}</span></td>
-          <td>${esc(r.triggeredBy)}</td>
-          <td><code>${esc(r.modelUsed)}</code></td>
-          <td>${r.pullRequestNumber ? '#' + r.pullRequestNumber : '—'}</td>
-          <td>${r.promptTokens} / ${r.completionTokens}</td>
-          <td>${r.iterationsUsed}</td>
-        </tr>`).join('') || '<tr><td colspan="8">Sin ejecuciones todavía.</td></tr>';
-
-      document.getElementById('evalsBody').innerHTML = data.evalReports.map(e => `
-        <tr>
-          <td><code>${esc(e.repository)}</code></td>
-          <td><code>${esc(e.modelName)}</code></td>
-          <td>${e.passedScenarios}/${e.totalScenarios}</td>
-          <td><span class="badge ${e.taskCompletionRate >= 0.85 ? 'ok' : 'danger'}">${Math.round(e.taskCompletionRate * 100)}%</span></td>
-          <td>${Math.round(e.resourceFirstRate * 100)}%</td>
-          <td>${Math.round(e.selfCorrectionRate * 100)}%</td>
-          <td>${e.confusedToolCalls}</td>
-          <td>${e.totalTokens}</td>
-        </tr>`).join('') || '<tr><td colspan="8">Sin evaluaciones MCP todavía.</td></tr>';
+      snapshot = await res.json();
+      populateRepoSelect();
+      render();
     }
 
     async function toggleKillSwitch() {
-      const next = !(currentState?.killSwitchEnabled);
+      if (!snapshot) return;
+      const next = !snapshot.state.killSwitchEnabled;
       await fetch('/api/control/kill-switch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: next, reason: next ? 'Activado manualmente desde Dashboard' : null, updatedBy: 'human-dashboard' })
+        body: JSON.stringify({
+          enabled: next,
+          reason: next ? 'Activado manualmente desde el Control Plane' : null,
+          updatedBy: 'human-dashboard',
+        }),
       });
+      showToast(next ? 'Kill Switch ACTIVADO — ejecuciones detenidas' : 'Kill Switch desactivado — operativo');
       await refreshDashboard();
     }
 
@@ -261,11 +1261,13 @@
       const res = await fetch(`/api/incidents/${incidentId}/approve-fix`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
+        body: JSON.stringify({}),
       });
       if (!res.ok) {
-        alert('No se pudo aprobar el fix.');
+        showToast('No se pudo aprobar el fix.');
+        return;
       }
+      showToast('ai-fix aprobado — Implementador despachado en modo BUG_TDD');
       await refreshDashboard();
     }
 
