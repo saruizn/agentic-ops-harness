@@ -447,19 +447,39 @@ public sealed partial class McpSimulatorRunner(
         }
 
         var trimmed = maybeJson.Trim();
-        if (!trimmed.StartsWith('{') && !trimmed.StartsWith('['))
+        if (trimmed.StartsWith('{') || trimmed.StartsWith('['))
         {
+            TryParseAndCapture(trimmed, variables);
             return;
         }
 
+        const string fence = "```json";
+        var startIdx = trimmed.IndexOf(fence, StringComparison.OrdinalIgnoreCase);
+        while (startIdx >= 0)
+        {
+            var bodyStart = startIdx + fence.Length;
+            var endIdx = trimmed.IndexOf("```", bodyStart, StringComparison.Ordinal);
+            if (endIdx < 0)
+            {
+                break;
+            }
+
+            var jsonBlock = trimmed[bodyStart..endIdx].Trim();
+            TryParseAndCapture(jsonBlock, variables);
+            startIdx = trimmed.IndexOf(fence, endIdx + 3, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private static void TryParseAndCapture(string jsonText, Dictionary<string, string> variables)
+    {
         try
         {
-            using var doc = JsonDocument.Parse(trimmed);
+            using var doc = JsonDocument.Parse(jsonText);
             CaptureVariablesFromElement(doc.RootElement, variables);
         }
         catch
         {
-            // Non-JSON markdown text from MCP tools is expected.
+            // Non-JSON text is expected for plain markdown responses.
         }
     }
 

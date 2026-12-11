@@ -16,6 +16,7 @@ public sealed class LlmProviderOptions
     public string SentinelModel { get; set; } = "gpt-4.1-mini";
     public string SimulatorModel { get; set; } = "gpt-4.1-mini";
     public string ImplementerModel { get; set; } = "gpt-4.1";
+    public string? ReasoningEffort { get; set; }
     public int MaxTokensPerRun { get; set; } = 120_000;
 }
 
@@ -95,7 +96,8 @@ public sealed class OpenAiCompatibleChatClient(
     HttpClient httpClient,
     string baseUrl,
     string apiKey,
-    string defaultModel) : IChatClient
+    string defaultModel,
+    string? reasoningEffort = null) : IChatClient
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -133,20 +135,33 @@ public sealed class OpenAiCompatibleChatClient(
             var toolCalls = msg.Contents.OfType<FunctionCallContent>().ToList();
             if (toolCalls.Count > 0)
             {
+                var serializedCalls = toolCalls.Select(tc =>
+                {
+                    var callObj = new Dictionary<string, object?>
+                    {
+                        ["id"] = tc.CallId,
+                        ["type"] = "function",
+                        ["function"] = new Dictionary<string, object?>
+                        {
+                            ["name"] = tc.Name,
+                            ["arguments"] = JsonSerializer.Serialize(tc.Arguments ?? new Dictionary<string, object?>(), JsonOptions),
+                        },
+                    };
+                    if (tc.AdditionalProperties is not null &&
+                        tc.AdditionalProperties.TryGetValue("extra_content", out var extra) &&
+                        extra is not null)
+                    {
+                        callObj["extra_content"] = extra;
+                    }
+
+                    return callObj;
+                }).ToArray();
+
                 openAiMessages.Add(new
                 {
                     role = "assistant",
                     content = msg.Text,
-                    tool_calls = toolCalls.Select(tc => new
-                    {
-                        id = tc.CallId,
-                        type = "function",
-                        function = new
-                        {
-                            name = tc.Name,
-                            arguments = JsonSerializer.Serialize(tc.Arguments ?? new Dictionary<string, object?>(), JsonOptions),
-                        },
-                    }).ToArray(),
+                    tool_calls = serializedCalls,
                 });
                 continue;
             }
@@ -160,6 +175,11 @@ public sealed class OpenAiCompatibleChatClient(
             ["messages"] = openAiMessages,
             ["temperature"] = options?.Temperature ?? 0.1f,
         };
+
+        if (!string.IsNullOrWhiteSpace(reasoningEffort))
+        {
+            payload["reasoning_effort"] = reasoningEffort.Trim();
+        }
 
         if (options?.Tools is { Count: > 0 })
         {
@@ -217,7 +237,16 @@ public sealed class OpenAiCompatibleChatClient(
                 var argsRaw = fn.GetProperty("arguments").GetString() ?? "{}";
                 var argsDict = JsonSerializer.Deserialize<Dictionary<string, object?>>(argsRaw, JsonOptions)
                     ?? new Dictionary<string, object?>();
-                contents.Add(new FunctionCallContent(callId, fnName, argsDict));
+                var functionCall = new FunctionCallContent(callId, fnName, argsDict);
+                if (call.TryGetProperty("extra_content", out var extraContent))
+                {
+                    functionCall.AdditionalProperties = new AdditionalPropertiesDictionary
+                    {
+                        ["extra_content"] = extraContent.Clone(),
+                    };
+                }
+
+                contents.Add(functionCall);
             }
         }
 
@@ -312,7 +341,8 @@ public sealed class ConfiguredChatClientFactory(
                 httpClientFactory.CreateClient("llm-client"),
                 opts.BaseUrl,
                 opts.ApiKey,
-                roleModel)
+                roleModel,
+                opts.ReasoningEffort)
             : new DeterministicMockChatClient();
 
         return budget is not null ? new BudgetedChatClient(inner, budget) : inner;

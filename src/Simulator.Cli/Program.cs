@@ -26,6 +26,8 @@ var apiKey = parsed.GetValueOrDefault("api-key")
 var model = parsed.GetValueOrDefault("model")
     ?? Environment.GetEnvironmentVariable("LLM_SIMULATOR_MODEL")
     ?? "gpt-4.1-mini";
+var reasoningEffort = parsed.GetValueOrDefault("reasoning-effort")
+    ?? Environment.GetEnvironmentVariable("LLM_REASONING_EFFORT");
 var controlPlaneUrl = parsed.GetValueOrDefault("control-plane")
     ?? Environment.GetEnvironmentVariable("CONTROL_PLANE_URL");
 var ingestToken = parsed.GetValueOrDefault("ingest-token")
@@ -45,9 +47,10 @@ var llmOptions = Options.Create(new LlmProviderOptions
     BaseUrl = baseUrl,
     ApiKey = apiKey,
     SimulatorModel = model,
+    ReasoningEffort = reasoningEffort,
 });
 
-using var sharedHttp = new HttpClient();
+using var sharedHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
 var chatFactory = new ConfiguredChatClientFactory(llmOptions, new SimpleHttpClientFactory(sharedHttp));
 var runner = new McpSimulatorRunner(chatFactory);
 

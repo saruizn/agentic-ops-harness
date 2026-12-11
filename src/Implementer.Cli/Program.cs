@@ -38,6 +38,7 @@ var provider = parsed.GetValueOrDefault("provider") ?? Environment.GetEnvironmen
 var llmBaseUrl = parsed.GetValueOrDefault("base-url") ?? Environment.GetEnvironmentVariable("LLM_BASE_URL") ?? "https://api.openai.com/v1";
 var llmApiKey = parsed.GetValueOrDefault("api-key") ?? Environment.GetEnvironmentVariable("LLM_API_KEY") ?? string.Empty;
 var model = parsed.GetValueOrDefault("model") ?? Environment.GetEnvironmentVariable("LLM_IMPLEMENTER_MODEL") ?? "gpt-4.1";
+var reasoningEffort = parsed.GetValueOrDefault("reasoning-effort") ?? Environment.GetEnvironmentVariable("LLM_REASONING_EFFORT");
 var gitHubToken = Environment.GetEnvironmentVariable("GITHUB_TOKEN") ?? string.Empty;
 var controlPlaneUrl = parsed.GetValueOrDefault("control-plane") ?? Environment.GetEnvironmentVariable("CONTROL_PLANE_URL");
 var ingestToken = parsed.GetValueOrDefault("ingest-token") ?? Environment.GetEnvironmentVariable("CONTROL_PLANE_INGEST_TOKEN") ?? string.Empty;
@@ -49,6 +50,7 @@ var llmOptions = Options.Create(new LlmProviderOptions
     BaseUrl = llmBaseUrl,
     ApiKey = llmApiKey,
     ImplementerModel = model,
+    ReasoningEffort = reasoningEffort,
     MaxTokensPerRun = tokenBudget,
 });
 
