@@ -323,6 +323,215 @@ public sealed class DeterministicMockChatClient(Func<IReadOnlyList<ChatMessage>,
     }
 }
 
+/// <summary>
+/// Anthropic Messages API client for Google Cloud Vertex AI (:rawPredict),
+/// supporting Claude Haiku / Sonnet / Opus models with native tool_use / tool_result blocks.
+/// </summary>
+public sealed class VertexAnthropicChatClient(
+    HttpClient httpClient,
+    string baseUrl,
+    string accessToken,
+    string defaultModel) : IChatClient
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public async Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var model = string.IsNullOrWhiteSpace(options?.ModelId) ? defaultModel : options.ModelId;
+        var systemParts = new List<string>();
+        var anthropicMessages = new List<Dictionary<string, object?>>();
+
+        foreach (var msg in messages)
+        {
+            if (msg.Role == ChatRole.System)
+            {
+                if (!string.IsNullOrWhiteSpace(msg.Text))
+                {
+                    systemParts.Add(msg.Text);
+                }
+
+                continue;
+            }
+
+            var toolResults = msg.Contents.OfType<FunctionResultContent>().ToList();
+            if (toolResults.Count > 0)
+            {
+                var blocks = toolResults.Select(tr => new Dictionary<string, object?>
+                {
+                    ["type"] = "tool_result",
+                    ["tool_use_id"] = tr.CallId,
+                    ["content"] = tr.Result?.ToString() ?? string.Empty,
+                }).ToList<object>();
+
+                AppendOrMergeMessage(anthropicMessages, "user", blocks);
+                continue;
+            }
+
+            var toolCalls = msg.Contents.OfType<FunctionCallContent>().ToList();
+            if (toolCalls.Count > 0)
+            {
+                var blocks = new List<object>();
+                if (!string.IsNullOrWhiteSpace(msg.Text))
+                {
+                    blocks.Add(new Dictionary<string, object?> { ["type"] = "text", ["text"] = msg.Text });
+                }
+
+                foreach (var tc in toolCalls)
+                {
+                    blocks.Add(new Dictionary<string, object?>
+                    {
+                        ["type"] = "tool_use",
+                        ["id"] = tc.CallId,
+                        ["name"] = tc.Name,
+                        ["input"] = tc.Arguments ?? new Dictionary<string, object?>(),
+                    });
+                }
+
+                AppendOrMergeMessage(anthropicMessages, "assistant", blocks);
+                continue;
+            }
+
+            var role = msg.Role == ChatRole.Assistant ? "assistant" : "user";
+            var textBlock = new List<object>
+            {
+                new Dictionary<string, object?> { ["type"] = "text", ["text"] = msg.Text ?? string.Empty },
+            };
+            AppendOrMergeMessage(anthropicMessages, role, textBlock);
+        }
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["anthropic_version"] = "vertex-2023-10-16",
+            ["max_tokens"] = options?.MaxOutputTokens ?? 4096,
+            ["messages"] = anthropicMessages,
+        };
+
+        if (systemParts.Count > 0)
+        {
+            payload["system"] = string.Join("\n\n", systemParts);
+        }
+
+        if (options?.Tools is { Count: > 0 })
+        {
+            payload["tools"] = options.Tools.OfType<AIFunction>().Select(fn => new Dictionary<string, object?>
+            {
+                ["name"] = fn.Name,
+                ["description"] = fn.Description,
+                ["input_schema"] = fn.JsonSchema,
+            }).ToArray();
+        }
+
+        var normalizedBase = baseUrl.TrimEnd('/');
+        var endpointUrl = normalizedBase.EndsWith(":rawPredict", StringComparison.OrdinalIgnoreCase)
+            ? normalizedBase
+            : $"{normalizedBase}/{model}:rawPredict";
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(endpointUrl))
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json"),
+        };
+
+        if (!string.IsNullOrWhiteSpace(accessToken))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        }
+
+        using var resp = await httpClient.SendAsync(req, cancellationToken);
+        var raw = await resp.Content.ReadAsStringAsync(cancellationToken);
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException($"Vertex Anthropic endpoint returned {(int)resp.StatusCode}: {raw}");
+        }
+
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var contents = new List<AIContent>();
+
+        if (root.TryGetProperty("content", out var blocksProp) && blocksProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var block in blocksProp.EnumerateArray())
+            {
+                var blockType = block.TryGetProperty("type", out var tp) ? tp.GetString() : null;
+                if (string.Equals(blockType, "text", StringComparison.OrdinalIgnoreCase) &&
+                    block.TryGetProperty("text", out var txt))
+                {
+                    var text = txt.GetString();
+                    if (!string.IsNullOrEmpty(text))
+                    {
+                        contents.Add(new TextContent(text));
+                    }
+                }
+                else if (string.Equals(blockType, "tool_use", StringComparison.OrdinalIgnoreCase))
+                {
+                    var callId = block.TryGetProperty("id", out var idp) ? idp.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
+                    var fnName = block.TryGetProperty("name", out var np) ? np.GetString() ?? string.Empty : string.Empty;
+                    var argsDict = block.TryGetProperty("input", out var inp) && inp.ValueKind == JsonValueKind.Object
+                        ? JsonSerializer.Deserialize<Dictionary<string, object?>>(inp.GetRawText(), JsonOptions) ?? new Dictionary<string, object?>()
+                        : new Dictionary<string, object?>();
+                    contents.Add(new FunctionCallContent(callId, fnName, argsDict));
+                }
+            }
+        }
+
+        UsageDetails? usage = null;
+        if (root.TryGetProperty("usage", out var usageProp) && usageProp.ValueKind == JsonValueKind.Object)
+        {
+            var inputToks = usageProp.TryGetProperty("input_tokens", out var it) ? it.GetInt64() : 0;
+            var outputToks = usageProp.TryGetProperty("output_tokens", out var ot) ? ot.GetInt64() : 0;
+            usage = new UsageDetails
+            {
+                InputTokenCount = inputToks,
+                OutputTokenCount = outputToks,
+                TotalTokenCount = inputToks + outputToks,
+            };
+        }
+
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, contents))
+        {
+            ModelId = model,
+            Usage = usage,
+        };
+    }
+
+    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var response = await GetResponseAsync(messages, options, cancellationToken);
+        yield return new ChatResponseUpdate(ChatRole.Assistant, response.Text);
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose()
+    {
+    }
+
+    private static void AppendOrMergeMessage(
+        List<Dictionary<string, object?>> messages,
+        string role,
+        List<object> blocks)
+    {
+        if (messages.Count > 0 &&
+            string.Equals(messages[^1]["role"] as string, role, StringComparison.Ordinal) &&
+            messages[^1]["content"] is List<object> existing)
+        {
+            existing.AddRange(blocks);
+            return;
+        }
+
+        messages.Add(new Dictionary<string, object?>
+        {
+            ["role"] = role,
+            ["content"] = blocks,
+        });
+    }
+}
+
 public interface IChatClientFactory
 {
     IChatClient Create(string roleModel, TokenBudgetTracker? budget = null);
@@ -335,15 +544,30 @@ public sealed class ConfiguredChatClientFactory(
     public IChatClient Create(string roleModel, TokenBudgetTracker? budget = null)
     {
         var opts = options.Value;
-        IChatClient inner = string.Equals(opts.Provider, "OpenAiCompatible", StringComparison.OrdinalIgnoreCase) &&
-                            !string.IsNullOrWhiteSpace(opts.BaseUrl)
-            ? new OpenAiCompatibleChatClient(
+        IChatClient inner;
+        if (string.Equals(opts.Provider, "OpenAiCompatible", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(opts.BaseUrl))
+        {
+            inner = new OpenAiCompatibleChatClient(
                 httpClientFactory.CreateClient("llm-client"),
                 opts.BaseUrl,
                 opts.ApiKey,
                 roleModel,
-                opts.ReasoningEffort)
-            : new DeterministicMockChatClient();
+                opts.ReasoningEffort);
+        }
+        else if (string.Equals(opts.Provider, "VertexAnthropic", StringComparison.OrdinalIgnoreCase) &&
+                 !string.IsNullOrWhiteSpace(opts.BaseUrl))
+        {
+            inner = new VertexAnthropicChatClient(
+                httpClientFactory.CreateClient("llm-client"),
+                opts.BaseUrl,
+                opts.ApiKey,
+                roleModel);
+        }
+        else
+        {
+            inner = new DeterministicMockChatClient();
+        }
 
         return budget is not null ? new BudgetedChatClient(inner, budget) : inner;
     }
