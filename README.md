@@ -90,7 +90,7 @@ docker compose -f deploy/compose.yml up --build
 mkdir -p scenarios/my-mcp
 cp docs/scenario.example.yaml scenarios/my-mcp/01-sample.yaml
 
-# 5. Run synthetic MCP evaluation against any live /mcp server
+# 5. Run synthetic MCP evaluation with per-turn/per-tool latency telemetry against any live /mcp server
 dotnet run --project src/Simulator.Cli -- \
   --target http://localhost:8080 \
   --scenarios scenarios/my-mcp \
@@ -98,18 +98,31 @@ dotnet run --project src/Simulator.Cli -- \
   --base-url https://generativelanguage.googleapis.com/v1beta/openai \
   --api-key "$LLM_API_KEY" \
   --model gemini-2.5-flash \
-  --control-plane http://localhost:8090
+  --reasoning-effort low \
+  --control-plane http://localhost:8090 \
+  --output-telemetry ./telemetry/eval-run.json
 ```
+
+---
+
+## Proven in Live LLM Testing
+
+When pointed at its first live MCP target ([`saruizn/agentic-household-mcp`](https://github.com/saruizn/agentic-household-mcp)) using `google/gemini-4-hydrogen` on Vertex AI, `Simulator.Cli` caught real defects that standard unit and E2E suites missed:
+- **Cross-tenant `idempotencyKey` collision:** real LLM agents reused deterministic UUIDs across distinct actors, revealing missing `ActorUserId` scoping in the target's idempotency cache (fixed + locked down with a permanent unit test).
+- **MCP tool semantics ambiguity (`SHARED_POOL`):** natural-language prompting uncovered an ambiguous `splitMode` distinction, leading to clearer tool schemas, an actionable Part-3 warning, and a new regression test.
+- **Per-span latency profiling:** `--output-telemetry` separated LLM inference latency (`97.1%` of wall-clock time) from warm MCP server execution (`13–150 ms` per operation).
+
+See the full chronological evaluation and test-growth log in **[`agentic-household-mcp/docs/testing-evolution.md`](https://github.com/saruizn/agentic-household-mcp/blob/main/docs/testing-evolution.md)**.
 
 ---
 
 ## Testing & Architecture Enforcement
 
-| Test Project | Category | What It Verifies |
-|---|---|---|
-| `Harness.UnitTests` | `Unit` | Policy Gate (Kill Switch, approvers, allow-lists, daily cap, protected paths, TDD), HMAC-SHA256 verification, `BudgetedChatClient` ceilings, YAML loader, JSONPath oracles, `ImplementerRunner` sandbox. |
-| `Harness.Architecture.Tests` | `Architecture` | Strict zero-dependency domain (`Harness.Core`) and automated proof that zero harness assemblies couple to any target repo. |
-| `Harness.IntegrationTests` | `Integration` | Real SQLite WAL + EF Core migrations over `WebApplicationFactory` (OTLP auth/dedup, GitHub HMAC webhooks, Kill Switch, Eval ingest, 1-click approve) + live `McpSimulatorRunner` against an in-process MCP server verifying 1-turn error self-correction. |
+| Test Project | Category | Tests | What It Verifies |
+|---|---|---:|---|
+| `Harness.UnitTests` | `Unit` | **12** | Policy Gate (Kill Switch, approvers, allow-lists, daily cap, protected paths, TDD), HMAC-SHA256 verification, `BudgetedChatClient` ceilings, YAML loader, JSONPath oracles, `ImplementerRunner` sandbox. |
+| `Harness.Architecture.Tests` | `Architecture` | **3** | Strict zero-dependency domain (`Harness.Core`) and automated proof that zero harness assemblies couple to any target repo. |
+| `Harness.IntegrationTests` | `Integration` | **5** | Real SQLite WAL + EF Core migrations over `WebApplicationFactory` (OTLP auth/dedup, GitHub HMAC webhooks, Kill Switch, Eval ingest, 1-click approve) + live `McpSimulatorRunner` against an in-process MCP server verifying 1-turn error self-correction. |
 
 ---
 
