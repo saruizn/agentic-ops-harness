@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
@@ -11,6 +12,14 @@ using ModelContextProtocol.Protocol;
 
 namespace Simulator.Cli;
 
+public sealed record TelemetrySpanEntry(
+    string Kind,
+    string Actor,
+    string Name,
+    long DurationMs,
+    bool Success,
+    string? Detail = null);
+
 public sealed record ScenarioExecutionOutcome(
     string ScenarioName,
     bool Passed,
@@ -21,7 +30,13 @@ public sealed record ScenarioExecutionOutcome(
     int ConfusedCalls,
     int TokensUsed,
     string? FailureReason,
-    IReadOnlyList<string> Transcript);
+    IReadOnlyList<string> Transcript,
+    long TotalDurationMs = 0,
+    long LlmDurationMs = 0,
+    long McpDurationMs = 0,
+    long OracleDurationMs = 0,
+    int LlmTurns = 0,
+    IReadOnlyList<TelemetrySpanEntry>? Timings = null);
 
 public sealed record EvalSuiteOutcome(
     string Repository,
@@ -29,7 +44,10 @@ public sealed record EvalSuiteOutcome(
     string ModelName,
     int TotalTokens,
     IReadOnlyList<ScenarioExecutionOutcome> Scenarios,
-    string SummaryMarkdown);
+    string SummaryMarkdown,
+    long TotalDurationMs = 0,
+    long TotalLlmDurationMs = 0,
+    long TotalMcpDurationMs = 0);
 
 public sealed partial class McpSimulatorRunner(
     IChatClientFactory chatClientFactory,
@@ -50,6 +68,7 @@ public sealed partial class McpSimulatorRunner(
         ArgumentNullException.ThrowIfNull(targetBaseUri);
         ArgumentNullException.ThrowIfNull(scenarios);
 
+        var suiteWatch = Stopwatch.StartNew();
         var results = new List<ScenarioExecutionOutcome>(scenarios.Count);
         var totalTokens = 0;
 
@@ -60,9 +79,12 @@ public sealed partial class McpSimulatorRunner(
             totalTokens += outcome.TokensUsed;
         }
 
+        suiteWatch.Stop();
+        var totalLlmMs = results.Sum(r => r.LlmDurationMs);
+        var totalMcpMs = results.Sum(r => r.McpDurationMs);
         var repository = scenarios.Count > 0 ? scenarios[0].Repository : "unknown/repository";
-        var markdown = BuildSummaryMarkdown(repository, targetBaseUri.ToString(), modelName, results, totalTokens);
-        return new EvalSuiteOutcome(repository, targetBaseUri.ToString(), modelName, totalTokens, results, markdown);
+        var markdown = BuildSummaryMarkdown(repository, targetBaseUri.ToString(), modelName, results, totalTokens, suiteWatch.ElapsedMilliseconds, totalLlmMs, totalMcpMs);
+        return new EvalSuiteOutcome(repository, targetBaseUri.ToString(), modelName, totalTokens, results, markdown, suiteWatch.ElapsedMilliseconds, totalLlmMs, totalMcpMs);
     }
 
     public async Task<ScenarioExecutionOutcome> RunScenarioAsync(
@@ -75,7 +97,9 @@ public sealed partial class McpSimulatorRunner(
         ArgumentNullException.ThrowIfNull(targetBaseUri);
         ArgumentNullException.ThrowIfNull(scenario);
 
+        var scenarioWatch = Stopwatch.StartNew();
         var transcript = new List<string>();
+        var timings = new List<TelemetrySpanEntry>();
         var capturedVariables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var actorClients = new Dictionary<string, McpClient>(StringComparer.OrdinalIgnoreCase);
 
@@ -86,6 +110,10 @@ public sealed partial class McpSimulatorRunner(
         var errorResponsesReceived = 0;
         var recoveredInOneTurn = 0;
         var confusedCalls = 0;
+        var llmTurns = 0;
+        long llmDurationMs = 0;
+        long mcpDurationMs = 0;
+        long oracleDurationMs = 0;
         var lastCallWasError = false;
         string? lastFailedCallFingerprint = null;
 
@@ -93,6 +121,7 @@ public sealed partial class McpSimulatorRunner(
         {
             foreach (var actor in scenario.Actors)
             {
+                var connectWatch = Stopwatch.StartNew();
                 var httpClient = httpClientFactory is not null
                     ? await httpClientFactory(actor, targetBaseUri, cancellationToken)
                     : await CreateDefaultActorHttpClientAsync(actor, targetBaseUri, cancellationToken);
@@ -108,10 +137,14 @@ public sealed partial class McpSimulatorRunner(
                     ownsHttpClient: true);
 
                 actorClients[actor.Key] = await McpClient.CreateAsync(transport, cancellationToken: cancellationToken);
+                connectWatch.Stop();
+                mcpDurationMs += connectWatch.ElapsedMilliseconds;
+                timings.Add(new TelemetrySpanEntry("mcp_connect", actor.Key, "/mcp", connectWatch.ElapsedMilliseconds, true));
             }
 
             if (actorClients.Count == 0)
             {
+                scenarioWatch.Stop();
                 return new ScenarioExecutionOutcome(
                     scenario.Name,
                     Passed: false,
@@ -122,7 +155,13 @@ public sealed partial class McpSimulatorRunner(
                     ConfusedCalls: 0,
                     TokensUsed: 0,
                     FailureReason: "El escenario no define ningún actor.",
-                    Transcript: transcript);
+                    Transcript: transcript,
+                    TotalDurationMs: scenarioWatch.ElapsedMilliseconds,
+                    LlmDurationMs: llmDurationMs,
+                    McpDurationMs: mcpDurationMs,
+                    OracleDurationMs: oracleDurationMs,
+                    LlmTurns: llmTurns,
+                    Timings: timings);
             }
 
             using var llm = chatClientFactory.Create(modelName, tracker);
@@ -152,8 +191,12 @@ public sealed partial class McpSimulatorRunner(
                         Transcript: transcript);
                 }
 
+                var discoverWatch = Stopwatch.StartNew();
                 var discoveredTools = await actorMcp.ListToolsAsync(cancellationToken: cancellationToken);
                 var discoveredResources = await actorMcp.ListResourcesAsync(cancellationToken: cancellationToken);
+                discoverWatch.Stop();
+                mcpDurationMs += discoverWatch.ElapsedMilliseconds;
+                timings.Add(new TelemetrySpanEntry("mcp_discover", step.Actor, "tools+resources", discoverWatch.ElapsedMilliseconds, true, $"{discoveredTools.Count} tools, {discoveredResources.Count} resources"));
 
                 var toolsByName = discoveredTools.ToDictionary(t => t.Name, StringComparer.OrdinalIgnoreCase);
                 var chatTools = new List<AITool>
@@ -183,14 +226,27 @@ public sealed partial class McpSimulatorRunner(
                 var stepCompleted = false;
                 for (var turn = 0; turn < scenario.MaxTurns; turn++)
                 {
+                    var llmWatch = Stopwatch.StartNew();
                     var response = await llm.GetResponseAsync(sharedHistory, chatOptions, cancellationToken);
+                    llmWatch.Stop();
+                    llmTurns++;
+                    llmDurationMs += llmWatch.ElapsedMilliseconds;
+
                     var assistantMsg = response.Messages.LastOrDefault() ?? new ChatMessage(ChatRole.Assistant, response.Text ?? string.Empty);
                     sharedHistory.Add(assistantMsg);
 
                     var calls = assistantMsg.Contents.OfType<FunctionCallContent>().ToList();
+                    timings.Add(new TelemetrySpanEntry(
+                        "llm_turn",
+                        step.Actor,
+                        $"turn-{llmTurns}",
+                        llmWatch.ElapsedMilliseconds,
+                        true,
+                        calls.Count == 0 ? "final_answer" : $"{calls.Count} tool call(s): {string.Join(", ", calls.Select(c => c.Name))}"));
+
                     if (calls.Count == 0)
                     {
-                        transcript.Add($"AGENT ({step.Actor}): {assistantMsg.Text}");
+                        transcript.Add($"AGENT ({step.Actor}) [{llmWatch.ElapsedMilliseconds}ms]: {assistantMsg.Text}");
                         stepCompleted = true;
                         break;
                     }
@@ -204,6 +260,7 @@ public sealed partial class McpSimulatorRunner(
                             toolOutput = JsonSerializer.Serialize(
                                 discoveredResources.Select(r => new { r.Uri, r.Name, r.Description }),
                                 JsonOptions);
+                            timings.Add(new TelemetrySpanEntry("mcp_resource_list", step.Actor, "list_mcp_resources", 0, true, $"{discoveredResources.Count} resources"));
                             transcript.Add($"RESOURCE_LIST ({step.Actor}) -> {discoveredResources.Count} resources");
                         }
                         else if (string.Equals(call.Name, "read_mcp_resource", StringComparison.OrdinalIgnoreCase))
@@ -213,17 +270,24 @@ public sealed partial class McpSimulatorRunner(
                                 ? u?.ToString() ?? string.Empty
                                 : string.Empty;
                             uri = OracleEvaluator.ResolveTemplate(uri, capturedVariables);
+                            var resWatch = Stopwatch.StartNew();
                             try
                             {
                                 var res = await actorMcp.ReadResourceAsync(uri, cancellationToken: cancellationToken);
+                                resWatch.Stop();
+                                mcpDurationMs += resWatch.ElapsedMilliseconds;
                                 toolOutput = string.Join("\n", res.Contents.OfType<TextResourceContents>().Select(c => c.Text));
                                 CaptureVariablesFromJson(toolOutput, capturedVariables);
-                                transcript.Add($"RESOURCE_READ ({step.Actor}) {uri} -> OK");
+                                timings.Add(new TelemetrySpanEntry("mcp_resource_read", step.Actor, uri, resWatch.ElapsedMilliseconds, true));
+                                transcript.Add($"RESOURCE_READ ({step.Actor}) {uri} -> OK ({resWatch.ElapsedMilliseconds}ms)");
                             }
                             catch (Exception ex)
                             {
+                                resWatch.Stop();
+                                mcpDurationMs += resWatch.ElapsedMilliseconds;
                                 toolOutput = $"[RESOURCE_READ_ERROR] {ex.Message}";
-                                transcript.Add($"RESOURCE_READ ({step.Actor}) {uri} -> ERROR: {ex.Message}");
+                                timings.Add(new TelemetrySpanEntry("mcp_resource_read", step.Actor, uri, resWatch.ElapsedMilliseconds, false, ex.Message));
+                                transcript.Add($"RESOURCE_READ ({step.Actor}) {uri} -> ERROR ({resWatch.ElapsedMilliseconds}ms): {ex.Message}");
                             }
                         }
                         else if (toolsByName.ContainsKey(call.Name))
@@ -237,7 +301,11 @@ public sealed partial class McpSimulatorRunner(
                             var argsDict = ConvertArguments(call.Arguments, capturedVariables);
                             var callFingerprint = $"{call.Name}:{JsonSerializer.Serialize(argsDict, JsonOptions)}";
 
+                            var toolWatch = Stopwatch.StartNew();
                             var mcpResult = await actorMcp.CallToolAsync(call.Name, argsDict, cancellationToken: cancellationToken);
+                            toolWatch.Stop();
+                            mcpDurationMs += toolWatch.ElapsedMilliseconds;
+
                             var textBody = string.Join("\n", mcpResult.Content.OfType<TextContentBlock>().Select(b => b.Text));
                             CaptureVariablesFromJson(textBody, capturedVariables);
                             if (mcpResult.StructuredContent is JsonElement structured)
@@ -258,7 +326,8 @@ public sealed partial class McpSimulatorRunner(
                                 lastFailedCallFingerprint = callFingerprint;
                                 var errCodeMatch = ErrorCodeRegex().Match(textBody);
                                 var errCode = errCodeMatch.Success ? errCodeMatch.Groups["code"].Value : "UNKNOWN_ERROR";
-                                transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> isError=true [{errCode}]");
+                                timings.Add(new TelemetrySpanEntry("mcp_tool_call", step.Actor, call.Name, toolWatch.ElapsedMilliseconds, false, errCode));
+                                transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> isError=true [{errCode}] ({toolWatch.ElapsedMilliseconds}ms)");
                                 toolOutput = $"[isError=true] {textBody}";
                             }
                             else
@@ -270,7 +339,8 @@ public sealed partial class McpSimulatorRunner(
                                     lastFailedCallFingerprint = null;
                                 }
 
-                                transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> OK");
+                                timings.Add(new TelemetrySpanEntry("mcp_tool_call", step.Actor, call.Name, toolWatch.ElapsedMilliseconds, true));
+                                transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> OK ({toolWatch.ElapsedMilliseconds}ms)");
                                 toolOutput = textBody;
                             }
                         }
@@ -278,6 +348,7 @@ public sealed partial class McpSimulatorRunner(
                         {
                             confusedCalls++;
                             toolOutput = $"[UNKNOWN_TOOL] La herramienta '{call.Name}' no existe en el servidor MCP.";
+                            timings.Add(new TelemetrySpanEntry("mcp_tool_call", step.Actor, call.Name, 0, false, "UNKNOWN_TOOL"));
                             transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> UNKNOWN_TOOL");
                         }
 
@@ -289,6 +360,7 @@ public sealed partial class McpSimulatorRunner(
 
                 if (!stepCompleted)
                 {
+                    scenarioWatch.Stop();
                     return new ScenarioExecutionOutcome(
                         scenario.Name,
                         Passed: false,
@@ -299,7 +371,13 @@ public sealed partial class McpSimulatorRunner(
                         ConfusedCalls: confusedCalls,
                         TokensUsed: tracker.TotalTokens,
                         FailureReason: $"El agente agotó MaxTurns ({scenario.MaxTurns}) en el paso del actor '{step.Actor}'.",
-                        Transcript: transcript);
+                        Transcript: transcript,
+                        TotalDurationMs: scenarioWatch.ElapsedMilliseconds,
+                        LlmDurationMs: llmDurationMs,
+                        McpDurationMs: mcpDurationMs,
+                        OracleDurationMs: oracleDurationMs,
+                        LlmTurns: llmTurns,
+                        Timings: timings);
                 }
             }
 
@@ -314,13 +392,19 @@ public sealed partial class McpSimulatorRunner(
                 }
 
                 var resolvedUri = OracleEvaluator.ResolveTemplate(assertion.ResourceUri, capturedVariables);
+                var oracleWatch = Stopwatch.StartNew();
                 var resourceResult = await actorMcp.ReadResourceAsync(resolvedUri, cancellationToken: cancellationToken);
+                oracleWatch.Stop();
+                oracleDurationMs += oracleWatch.ElapsedMilliseconds;
+                mcpDurationMs += oracleWatch.ElapsedMilliseconds;
+
                 var jsonText = string.Join("\n", resourceResult.Contents.OfType<TextResourceContents>().Select(c => c.Text));
                 using var doc = JsonDocument.Parse(jsonText);
                 CaptureVariablesFromElement(doc.RootElement, capturedVariables);
 
                 var eval = OracleEvaluator.Evaluate(doc.RootElement, assertion);
-                transcript.Add($"ORACLE ({resolvedUri} :: {assertion.JsonPath}) -> {(eval.Passed ? "PASS" : "FAIL")} ({eval.Detail})");
+                timings.Add(new TelemetrySpanEntry("oracle_read", assertion.Actor, $"{resolvedUri} :: {assertion.JsonPath}", oracleWatch.ElapsedMilliseconds, eval.Passed, eval.Detail));
+                transcript.Add($"ORACLE ({resolvedUri} :: {assertion.JsonPath}) -> {(eval.Passed ? "PASS" : "FAIL")} ({oracleWatch.ElapsedMilliseconds}ms) ({eval.Detail})");
                 if (!eval.Passed)
                 {
                     assertionFailures.Add(eval.Detail);
@@ -334,6 +418,7 @@ public sealed partial class McpSimulatorRunner(
 
             var readBeforeWrite = hasReadResource && !wroteBeforeReadingResource;
             var passed = assertionFailures.Count == 0;
+            scenarioWatch.Stop();
 
             return new ScenarioExecutionOutcome(
                 scenario.Name,
@@ -345,10 +430,17 @@ public sealed partial class McpSimulatorRunner(
                 confusedCalls,
                 tracker.TotalTokens,
                 passed ? null : string.Join(" | ", assertionFailures),
-                transcript);
+                transcript,
+                TotalDurationMs: scenarioWatch.ElapsedMilliseconds,
+                LlmDurationMs: llmDurationMs,
+                McpDurationMs: mcpDurationMs,
+                OracleDurationMs: oracleDurationMs,
+                LlmTurns: llmTurns,
+                Timings: timings);
         }
         catch (Exception ex)
         {
+            scenarioWatch.Stop();
             return new ScenarioExecutionOutcome(
                 scenario.Name,
                 Passed: false,
@@ -359,7 +451,13 @@ public sealed partial class McpSimulatorRunner(
                 ConfusedCalls: confusedCalls,
                 TokensUsed: tracker.TotalTokens,
                 FailureReason: $"{ex.GetType().Name}: {ex.Message}",
-                Transcript: transcript);
+                Transcript: transcript,
+                TotalDurationMs: scenarioWatch.ElapsedMilliseconds,
+                LlmDurationMs: llmDurationMs,
+                McpDurationMs: mcpDurationMs,
+                OracleDurationMs: oracleDurationMs,
+                LlmTurns: llmTurns,
+                Timings: timings);
         }
         finally
         {
@@ -517,7 +615,10 @@ public sealed partial class McpSimulatorRunner(
         string targetUrl,
         string modelName,
         List<ScenarioExecutionOutcome> scenarios,
-        int totalTokens)
+        int totalTokens,
+        long totalDurationMs,
+        long totalLlmMs,
+        long totalMcpMs)
     {
         var passed = scenarios.Count(s => s.Passed);
         var total = scenarios.Count;
@@ -525,18 +626,23 @@ public sealed partial class McpSimulatorRunner(
         sb.AppendLine(CultureInfo.InvariantCulture, $"## MCP Synthetic Eval Report — `{repository}`");
         sb.AppendLine(CultureInfo.InvariantCulture, $"- **Target:** `{targetUrl}`");
         sb.AppendLine(CultureInfo.InvariantCulture, $"- **Model:** `{modelName}`");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"- **Passed:** {passed}/{total} | **Total Tokens:** {totalTokens}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- **Passed:** {passed}/{total} | **Total Tokens:** {totalTokens} | **Total Time:** {FormatMs(totalDurationMs)} (LLM: {FormatMs(totalLlmMs)}, MCP: {FormatMs(totalMcpMs)})");
         sb.AppendLine();
-        sb.AppendLine("| Scenario | Result | Resource-First | Tool Calls | Errors / 1-Turn Recovery | Confused | Failure |");
-        sb.AppendLine("|---|---|---|---|---|---|---|");
+        sb.AppendLine("| Scenario | Result | Resource-First | Tool Calls | Errors / 1-Turn Recovery | Confused | Time (Total / LLM / MCP) | Tokens | Failure |");
+        sb.AppendLine("|---|---|---|---|---|---|---|---|---|");
 
         foreach (var s in scenarios)
         {
             sb.AppendLine(
                 CultureInfo.InvariantCulture,
-                $"| {s.ScenarioName} | {(s.Passed ? "PASS" : "FAIL")} | {(s.ReadResourceBeforeWrite ? "Yes" : "No")} | {s.ToolCalls} | {s.ErrorResponsesReceived} / {s.RecoveredInOneTurn} | {s.ConfusedCalls} | {s.FailureReason ?? "—"} |");
+                $"| {s.ScenarioName} | {(s.Passed ? "PASS" : "FAIL")} | {(s.ReadResourceBeforeWrite ? "Yes" : "No")} | {s.ToolCalls} | {s.ErrorResponsesReceived} / {s.RecoveredInOneTurn} | {s.ConfusedCalls} | {FormatMs(s.TotalDurationMs)} / {FormatMs(s.LlmDurationMs)} / {FormatMs(s.McpDurationMs)} | {s.TokensUsed} | {s.FailureReason ?? "—"} |");
         }
 
         return sb.ToString();
     }
+
+    private static string FormatMs(long ms) =>
+        ms >= 1000
+            ? string.Create(CultureInfo.InvariantCulture, $"{ms / 1000.0:0.00}s")
+            : string.Create(CultureInfo.InvariantCulture, $"{ms}ms");
 }

@@ -34,6 +34,7 @@ var ingestToken = parsed.GetValueOrDefault("ingest-token")
     ?? Environment.GetEnvironmentVariable("CONTROL_PLANE_INGEST_TOKEN")
     ?? string.Empty;
 var outputMarkdown = parsed.GetValueOrDefault("output-markdown");
+var outputTelemetry = parsed.GetValueOrDefault("output-telemetry");
 var tokenBudget = int.TryParse(parsed.GetValueOrDefault("token-budget"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var tb)
     ? tb
     : 40_000;
@@ -68,6 +69,19 @@ if (!string.IsNullOrWhiteSpace(outputMarkdown))
     }
 
     await File.WriteAllTextAsync(outputMarkdown, suiteOutcome.SummaryMarkdown);
+}
+
+if (!string.IsNullOrWhiteSpace(outputTelemetry))
+{
+    var dir = Path.GetDirectoryName(outputTelemetry);
+    if (!string.IsNullOrWhiteSpace(dir))
+    {
+        Directory.CreateDirectory(dir);
+    }
+
+    var telemetryJson = JsonSerializer.Serialize(suiteOutcome, SimulatorJson.Indented);
+    await File.WriteAllTextAsync(outputTelemetry, telemetryJson);
+    Console.WriteLine($"Telemetría detallada guardada en '{outputTelemetry}'.");
 }
 
 if (!string.IsNullOrWhiteSpace(controlPlaneUrl))
@@ -136,6 +150,14 @@ static Dictionary<string, string> ParseArgs(string[] rawArgs)
 
 namespace Simulator.Cli
 {
+    internal static class SimulatorJson
+    {
+        public static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web)
+        {
+            WriteIndented = true,
+        };
+    }
+
     internal sealed class SimpleHttpClientFactory(HttpClient client) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => client;
