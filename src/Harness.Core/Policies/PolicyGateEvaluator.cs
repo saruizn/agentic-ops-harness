@@ -10,6 +10,7 @@ public sealed class PolicyOptions
     public CollectionOfStrings AllowedApprovers { get; } = [];
     public CollectionOfStrings ProtectedPathPrefixes { get; } =
     [
+        ".git/",
         ".github/workflows/",
         ".github/CODEOWNERS",
         "AGENTS.md",
