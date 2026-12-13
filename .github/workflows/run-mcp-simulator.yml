@@ -39,6 +39,7 @@ jobs:
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.openai.com/v1' }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_SIMULATOR_MODEL: ${{ inputs.model || vars.LLM_SIMULATOR_MODEL || 'gpt-4.1-mini' }}
+          LLM_REASONING_EFFORT: ${{ vars.LLM_REASONING_EFFORT }}
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_INGEST_TOKEN: ${{ secrets.CONTROL_PLANE_INGEST_TOKEN }}
         run: |
@@ -54,8 +55,19 @@ jobs:
             --target "$SIMULATOR_TARGET_URL" \
             --scenarios "$SIMULATOR_SCENARIOS_PATH" \
             --model "$LLM_SIMULATOR_MODEL" \
-            --output-markdown eval-summary.md
+            --output-markdown eval-summary.md \
+            --output-telemetry eval-telemetry.json
 
       - name: Publish Eval Summary
         if: always() && hashFiles('eval-summary.md') != ''
         run: cat eval-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Eval Telemetry Artifact
+        if: always() && hashFiles('eval-telemetry.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-eval-telemetry
+          path: |
+            eval-summary.md
+            eval-telemetry.json
+          retention-days: 14
