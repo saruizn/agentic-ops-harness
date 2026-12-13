@@ -1,3 +1,6 @@
+using System.Data.Common;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using ControlPlane.Host.Contracts;
 using ControlPlane.Host.Persistence;
@@ -7,9 +10,27 @@ using Harness.Core.Domain;
 using Harness.Core.Policies;
 using Harness.GitHub;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
+
+if (args.Length >= 1 && string.Equals(args[0], "--healthcheck", StringComparison.OrdinalIgnoreCase))
+{
+    var url = args.Length >= 2 ? args[1] : "http://localhost:8090/health";
+    try
+    {
+        using var hcClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var resp = await hcClient.GetAsync(new Uri(url));
+        Environment.ExitCode = resp.IsSuccessStatusCode ? 0 : 1;
+    }
+    catch
+    {
+        Environment.ExitCode = 1;
+    }
+
+    return;
+}
 
 var webRoot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
 if (!Directory.Exists(webRoot))
@@ -37,13 +58,17 @@ builder.Services.AddDbContext<HarnessDbContext>((sp, options) =>
     var config = sp.GetRequiredService<IConfiguration>();
     var connectionString = config.GetConnectionString("HarnessDb") ?? "Data Source=data/harness.db";
     EnsureSqliteDirectoryExists(connectionString);
-    options.UseSqlite(connectionString);
+    options.UseSqlite(connectionString)
+        .AddInterceptors(SqliteBusyTimeoutInterceptor.Instance);
 });
 
 builder.Services.AddHealthChecks()
     .AddDbContextCheck<HarnessDbContext>("sqlite");
 
-builder.Services.AddHttpClient("llm-client");
+builder.Services.AddHttpClient("llm-client", client =>
+{
+    client.Timeout = TimeSpan.FromMinutes(3);
+});
 builder.Services.AddHttpClient<IGitHubGateway, RestGitHubGateway>();
 builder.Services.AddSingleton<IChatClientFactory, ConfiguredChatClientFactory>();
 builder.Services.AddScoped<SentinelService>();
@@ -71,6 +96,7 @@ await using (var scope = app.Services.CreateAsyncScope())
     var db = scope.ServiceProvider.GetRequiredService<HarnessDbContext>();
     await db.Database.MigrateAsync();
     await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
+    await db.Database.ExecuteSqlRawAsync("PRAGMA busy_timeout=5000;");
     var orchestrator = scope.ServiceProvider.GetRequiredService<OrchestratorService>();
     await orchestrator.GetOrCreateStateAsync();
 }
@@ -383,10 +409,17 @@ app.MapGet("/api/dashboard", async (
 
 // 7. Kill Switch toggle
 app.MapPost("/api/control/kill-switch", async (
+    HttpRequest request,
     KillSwitchUpdateRequest payload,
     OrchestratorService orchestrator,
+    IOptions<SentinelOptions> sentinelOptions,
     CancellationToken ct) =>
 {
+    if (!IsAuthorizedAdmin(request, sentinelOptions.Value.AdminToken, app.Environment))
+    {
+        return Results.Unauthorized();
+    }
+
     var state = await orchestrator.SetKillSwitchAsync(
         payload.Enabled,
         payload.Reason,
@@ -403,11 +436,18 @@ app.MapPost("/api/control/kill-switch", async (
 // 8. One-click approve ai-fix from Dashboard
 app.MapPost("/api/incidents/{incidentId:guid}/approve-fix", async (
     Guid incidentId,
+    HttpRequest request,
     ApproveIncidentFixRequest? payload,
     OrchestratorService orchestrator,
+    IOptions<SentinelOptions> sentinelOptions,
     IOptions<PolicyOptions> policyOptions,
     CancellationToken ct) =>
 {
+    if (!IsAuthorizedAdmin(request, sentinelOptions.Value.AdminToken, app.Environment))
+    {
+        return Results.Unauthorized();
+    }
+
     var defaultApprover = policyOptions.Value.AllowedApprovers.FirstOrDefault() ?? "human-dashboard";
     var approver = string.IsNullOrWhiteSpace(payload?.Approver) ? defaultApprover : payload.Approver;
 
@@ -423,17 +463,43 @@ static bool IsAuthorizedIngest(HttpRequest request, string expectedToken)
 {
     if (string.IsNullOrWhiteSpace(expectedToken))
     {
-        return true;
-    }
-
-    var authHeader = request.Headers.Authorization.FirstOrDefault();
-    if (string.IsNullOrWhiteSpace(authHeader) || !authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-    {
         return false;
     }
 
-    var provided = authHeader["Bearer ".Length..].Trim();
-    return string.Equals(provided, expectedToken, StringComparison.Ordinal);
+    var provided = ExtractBearerToken(request);
+    return provided is not null && FixedTimeTokenEquals(provided, expectedToken);
+}
+
+static bool IsAuthorizedAdmin(HttpRequest request, string expectedToken, IHostEnvironment environment)
+{
+    if (string.IsNullOrWhiteSpace(expectedToken))
+    {
+        return environment.IsDevelopment();
+    }
+
+    var provided = ExtractBearerToken(request)
+        ?? request.Headers["X-Admin-Token"].FirstOrDefault()?.Trim();
+
+    return provided is not null && FixedTimeTokenEquals(provided, expectedToken);
+}
+
+static string? ExtractBearerToken(HttpRequest request)
+{
+    var authHeader = request.Headers.Authorization.FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(authHeader) || !authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+    {
+        return null;
+    }
+
+    return authHeader["Bearer ".Length..].Trim();
+}
+
+static bool FixedTimeTokenEquals(string provided, string expected)
+{
+    var providedBytes = Encoding.UTF8.GetBytes(provided);
+    var expectedBytes = Encoding.UTF8.GetBytes(expected);
+    return providedBytes.Length == expectedBytes.Length &&
+           CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes);
 }
 
 static void EnsureSqliteDirectoryExists(string connectionString)
@@ -455,6 +521,28 @@ static void EnsureSqliteDirectoryExists(string connectionString)
     if (!string.IsNullOrWhiteSpace(dir))
     {
         Directory.CreateDirectory(dir);
+    }
+}
+
+internal sealed class SqliteBusyTimeoutInterceptor : DbConnectionInterceptor
+{
+    public static SqliteBusyTimeoutInterceptor Instance { get; } = new();
+
+    public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA busy_timeout=5000;";
+        command.ExecuteNonQuery();
+    }
+
+    public override async Task ConnectionOpenedAsync(
+        DbConnection connection,
+        ConnectionEndEventData eventData,
+        CancellationToken cancellationToken = default)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA busy_timeout=5000;";
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 }
 

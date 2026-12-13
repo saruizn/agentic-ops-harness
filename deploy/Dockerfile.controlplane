@@ -14,9 +14,10 @@ RUN dotnet publish src/ControlPlane.Host/ControlPlane.Host.csproj -c Release -o 
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data && chown -R $APP_UID:$APP_UID /app/data
 COPY --from=build /app/publish .
 ENV ASPNETCORE_URLS=http://+:8090
 ENV ConnectionStrings__HarnessDb="Data Source=/app/data/harness.db"
 EXPOSE 8090
+USER $APP_UID
 ENTRYPOINT ["dotnet", "ControlPlane.Host.dll"]
