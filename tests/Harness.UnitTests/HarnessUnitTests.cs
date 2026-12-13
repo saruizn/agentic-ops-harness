@@ -399,4 +399,98 @@ public sealed class ImplementerRunnerTests
             Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task ImplementerRunnerBlocksProtectedPathTraversalBypassBeforeTouchingDisk()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"impl-traversal-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var step = 0;
+            var factory = new ScriptedChatClientFactory(_ => step++ switch
+            {
+                0 => new ChatResponse(new ChatMessage(ChatRole.Assistant, [
+                    new FunctionCallContent("c1", "write_file", new Dictionary<string, object?>
+                    {
+                        ["relativePath"] = "src/../.github/workflows/evil.yml",
+                        ["content"] = "name: pwn",
+                    }),
+                    new FunctionCallContent("c2", "write_file", new Dictionary<string, object?>
+                    {
+                        ["relativePath"] = "src/../.git/hooks/pre-commit",
+                        ["content"] = "#!/bin/sh\necho pwn",
+                    }),
+                ])),
+                _ => new ChatResponse(new ChatMessage(ChatRole.Assistant, "Intenté escribir archivos protegidos.")),
+            });
+
+            var runner = new ImplementerRunner(factory, new FakeGitHubGateway(), new PolicyOptions());
+            var result = await runner.ExecuteAsync(new ImplementerRunOptions(
+                "any/repo",
+                14,
+                AgentRunMode.Feature,
+                Guid.NewGuid(),
+                tempDir,
+                "mock-model",
+                MaxIterations: 3,
+                TokenBudget: 10_000,
+                VerifyCommand: "echo ok",
+                BaseBranch: "main",
+                DryRun: true));
+
+            File.Exists(Path.Combine(tempDir, ".github", "workflows", "evil.yml")).ShouldBeFalse();
+            Directory.Exists(Path.Combine(tempDir, ".github")).ShouldBeFalse();
+            File.Exists(Path.Combine(tempDir, ".git", "hooks", "pre-commit")).ShouldBeFalse();
+            result.FinalStatus.ShouldBe(AgentRunStatus.NeedsHuman);
+            result.DiagnosticSummary.ShouldContain("NO_CHANGES");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ImplementerRunnerHandlesLargeConcurrentStdoutAndStderrWithoutDeadlock()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"impl-pipes-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var verifyCmd = OperatingSystem.IsWindows()
+                ? "echo ok"
+                : "for i in $(seq 1 3000); do echo \"stdout-payload-line-$i\"; echo \"stderr-payload-line-$i\" >&2; done";
+
+            var factory = new ScriptedChatClientFactory(step => step switch
+            {
+                0 => new ChatResponse(new ChatMessage(ChatRole.Assistant, [
+                    new FunctionCallContent("c1", "write_file", new Dictionary<string, object?> { ["relativePath"] = "src/Feature.cs", ["content"] = "// ok" }),
+                    new FunctionCallContent("c2", "run_verification", new Dictionary<string, object?>()),
+                ])),
+                _ => new ChatResponse(new ChatMessage(ChatRole.Assistant, "Verificado sin deadlock.")),
+            });
+
+            var runner = new ImplementerRunner(factory, new FakeGitHubGateway(), new PolicyOptions());
+            var result = await runner.ExecuteAsync(new ImplementerRunOptions(
+                "any/repo",
+                15,
+                AgentRunMode.Feature,
+                Guid.NewGuid(),
+                tempDir,
+                "mock-model",
+                MaxIterations: 3,
+                TokenBudget: 10_000,
+                VerifyCommand: verifyCmd,
+                BaseBranch: "main",
+                DryRun: true));
+
+            result.FinalStatus.ShouldBe(AgentRunStatus.WaitingHumanReview);
+            result.ChangedFiles.ShouldContain("src/Feature.cs");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

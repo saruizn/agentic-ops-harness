@@ -222,10 +222,29 @@ public sealed class ImplementerRunner(
             var commitMsg = string.Create(
                 CultureInfo.InvariantCulture,
                 $"feat(ai): resolve issue #{options.IssueNumber} ({options.Mode})");
-            RunShellCommandRaw(workspaceFullPath, $"git checkout -B {branchName}");
-            RunShellCommandRaw(workspaceFullPath, "git add -A");
-            RunShellCommandRaw(workspaceFullPath, $"git commit -m \"{commitMsg}\"");
-            RunShellCommandRaw(workspaceFullPath, $"git push -u origin {branchName}");
+
+            var gitSteps = new (string Label, string Command)[]
+            {
+                ("git checkout", $"git checkout -B {branchName}"),
+                ("git add", "git add -A"),
+                ("git commit", $"git commit -m \"{commitMsg}\""),
+                ("git push", $"git push -u origin {branchName}"),
+            };
+
+            foreach (var (label, cmd) in gitSteps)
+            {
+                var (gitExit, gitOutput) = RunShellCommandRaw(workspaceFullPath, cmd);
+                if (gitExit != 0)
+                {
+                    return await EscalateToHumanAsync(
+                        options,
+                        tracker,
+                        iterationsUsed,
+                        $"Error ejecutando '{label}' (exit {gitExit}):\n{Truncate(gitOutput, 1500)}",
+                        changedFiles,
+                        cancellationToken);
+                }
+            }
 
             var prTitle = string.Create(CultureInfo.InvariantCulture, $"[AI/{options.Mode}] #{options.IssueNumber}: {issue.Title}");
             var prBody = BuildPullRequestBody(options, changedFiles, finalAgentSummary, tracker, iterationsUsed);
@@ -335,14 +354,20 @@ public sealed class ImplementerRunner(
         string content,
         HashSet<string> modifiedFiles)
     {
-        var normalized = relativePath.Replace('\\', '/').Trim().TrimStart('/');
-        var check = PolicyGateEvaluator.EvaluateChangedFiles(policyOptions, [normalized]);
+        var normalizedInput = relativePath.Replace('\\', '/').Trim().TrimStart('/');
+        var fullPath = ResolveSafePath(workspaceRoot, normalizedInput);
+        var canonicalRelative = Path.GetRelativePath(workspaceRoot, fullPath).Replace('\\', '/');
+        if (canonicalRelative is "." or "" || canonicalRelative.StartsWith("../", StringComparison.Ordinal))
+        {
+            return $"[POLICY_DENIED:INVALID_PATH] Ruta inválida o fuera del workspace: '{relativePath}'.";
+        }
+
+        var check = PolicyGateEvaluator.EvaluateChangedFiles(policyOptions, [canonicalRelative]);
         if (!check.IsAllowed)
         {
             return $"[POLICY_DENIED:{check.Code}] {check.Reason}";
         }
 
-        var fullPath = ResolveSafePath(workspaceRoot, normalized);
         var dir = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrWhiteSpace(dir))
         {
@@ -350,8 +375,8 @@ public sealed class ImplementerRunner(
         }
 
         File.WriteAllText(fullPath, content, Encoding.UTF8);
-        modifiedFiles.Add(normalized);
-        return $"OK: archivo '{normalized}' guardado ({content.Length} chars).";
+        modifiedFiles.Add(canonicalRelative);
+        return $"OK: archivo '{canonicalRelative}' guardado ({content.Length} chars).";
     }
 
     private static string ListWorkspaceFiles(string workspaceRoot, string relativePath)
@@ -456,9 +481,26 @@ public sealed class ImplementerRunner(
         psi.ArgumentList.Add(command);
 
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("No se pudo iniciar el proceso de verificación.");
-        var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit(TimeSpan.FromMinutes(5));
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+
+        if (!proc.WaitForExit((int)TimeSpan.FromMinutes(5).TotalMilliseconds))
+        {
+            try
+            {
+                proc.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+                // Process already exited.
+            }
+
+            return (-1, $"Command timed out after 5 minutes: '{command}'.");
+        }
+
+        var outputs = Task.WhenAll(stdoutTask, stderrTask).GetAwaiter().GetResult();
+        var stdout = outputs[0];
+        var stderr = outputs[1];
 
         var combined = string.IsNullOrWhiteSpace(stderr) ? stdout : $"{stdout}\n{stderr}";
         return (proc.ExitCode, combined);
