@@ -73,6 +73,7 @@ jobs:
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.openai.com/v1' }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_IMPLEMENTER_MODEL: ${{ vars.LLM_IMPLEMENTER_MODEL || 'gpt-4.1' }}
+          LLM_REASONING_EFFORT: ${{ vars.LLM_REASONING_EFFORT }}
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_INGEST_TOKEN: ${{ secrets.CONTROL_PLANE_INGEST_TOKEN }}
         run: |

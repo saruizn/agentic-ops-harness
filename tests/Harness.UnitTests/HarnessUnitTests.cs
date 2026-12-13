@@ -178,6 +178,92 @@ public sealed class SecurityAndAiTests
         await Should.ThrowAsync<TokenBudgetExceededException>(() =>
             budgeted.GetResponseAsync([new ChatMessage(ChatRole.User, "hola 3")]));
     }
+
+    private sealed class SequenceHttpHandler(Func<int, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        public int CallCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var idx = CallCount++;
+            return Task.FromResult(responder(idx));
+        }
+    }
+
+    [Fact]
+    public async Task OpenAiCompatibleChatClientRetries429WithRetryAfterAnd503BackoffThenSucceeds()
+    {
+        using var handler = new SequenceHttpHandler(attempt => attempt switch
+        {
+            0 => new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests)
+            {
+                Headers = { RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(5)) },
+                Content = new StringContent("""{"error":{"code":429,"message":"RESOURCE_EXHAUSTED"}}""", Encoding.UTF8, "application/json"),
+            },
+            1 => new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable)
+            {
+                Content = new StringContent("""{"error":{"code":503,"message":"UNAVAILABLE"}}""", Encoding.UTF8, "application/json"),
+            },
+            _ => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"choices":[{"message":{"role":"assistant","content":"Recovered after retry"}}],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}""",
+                    Encoding.UTF8,
+                    "application/json"),
+            },
+        });
+
+        var recordedDelays = new List<TimeSpan>();
+        using var httpClient = new HttpClient(handler);
+        using var client = new OpenAiCompatibleChatClient(
+            httpClient,
+            "https://example.invalid/v1",
+            "test-key",
+            "test-model",
+            delayAsync: (wait, _) =>
+            {
+                recordedDelays.Add(wait);
+                return Task.CompletedTask;
+            });
+
+        var response = await client.GetResponseAsync([new ChatMessage(ChatRole.User, "ping")]);
+
+        handler.CallCount.ShouldBe(3);
+        recordedDelays.Count.ShouldBe(2);
+        recordedDelays[0].ShouldBe(TimeSpan.FromSeconds(5));
+        recordedDelays[1].ShouldBeGreaterThanOrEqualTo(TimeSpan.FromSeconds(4));
+        response.Text.ShouldBe("Recovered after retry");
+        response.Usage?.TotalTokenCount.ShouldBe(20);
+    }
+
+    [Fact]
+    public async Task OpenAiCompatibleChatClientThrowsAfterExhaustingTransientRetries()
+    {
+        using var handler = new SequenceHttpHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests)
+        {
+            Content = new StringContent("""{"error":"rate_limited"}""", Encoding.UTF8, "application/json"),
+        });
+
+        var recordedDelays = new List<TimeSpan>();
+        using var httpClient = new HttpClient(handler);
+        using var client = new OpenAiCompatibleChatClient(
+            httpClient,
+            "https://example.invalid/v1",
+            "test-key",
+            "test-model",
+            delayAsync: (wait, _) =>
+            {
+                recordedDelays.Add(wait);
+                return Task.CompletedTask;
+            });
+
+        var ex = await Should.ThrowAsync<HttpRequestException>(() =>
+            client.GetResponseAsync([new ChatMessage(ChatRole.User, "ping")]));
+
+        ex.Message.ShouldContain("429");
+        handler.CallCount.ShouldBe(4);
+        recordedDelays.Count.ShouldBe(3);
+    }
 }
 
 [Trait("Category", "Unit")]

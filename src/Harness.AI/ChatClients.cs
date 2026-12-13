@@ -97,7 +97,8 @@ public sealed class OpenAiCompatibleChatClient(
     string baseUrl,
     string apiKey,
     string defaultModel,
-    string? reasoningEffort = null) : IChatClient
+    string? reasoningEffort = null,
+    Func<TimeSpan, CancellationToken, Task>? delayAsync = null) : IChatClient
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -196,17 +197,26 @@ public sealed class OpenAiCompatibleChatClient(
         }
 
         var endpoint = new Uri($"{baseUrl.TrimEnd('/')}/chat/completions");
-        using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
-        {
-            Content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json"),
-        };
+        var serializedPayload = JsonSerializer.Serialize(payload, JsonOptions);
 
-        if (!string.IsNullOrWhiteSpace(apiKey))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-        }
+        using var resp = await LlmHttpRetry.SendWithRetryAsync(
+            httpClient,
+            () =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                {
+                    Content = new StringContent(serializedPayload, Encoding.UTF8, "application/json"),
+                };
+                if (!string.IsNullOrWhiteSpace(apiKey))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                }
 
-        using var resp = await httpClient.SendAsync(req, cancellationToken);
+                return req;
+            },
+            delayAsync,
+            cancellationToken);
+
         var raw = await resp.Content.ReadAsStringAsync(cancellationToken);
         if (!resp.IsSuccessStatusCode)
         {
@@ -331,7 +341,8 @@ public sealed class VertexAnthropicChatClient(
     HttpClient httpClient,
     string baseUrl,
     string accessToken,
-    string defaultModel) : IChatClient
+    string defaultModel,
+    Func<TimeSpan, CancellationToken, Task>? delayAsync = null) : IChatClient
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -428,18 +439,27 @@ public sealed class VertexAnthropicChatClient(
         var endpointUrl = normalizedBase.EndsWith(":rawPredict", StringComparison.OrdinalIgnoreCase)
             ? normalizedBase
             : $"{normalizedBase}/{model}:rawPredict";
+        var endpointUri = new Uri(endpointUrl);
+        var serializedPayload = JsonSerializer.Serialize(payload, JsonOptions);
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(endpointUrl))
-        {
-            Content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json"),
-        };
+        using var resp = await LlmHttpRetry.SendWithRetryAsync(
+            httpClient,
+            () =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Post, endpointUri)
+                {
+                    Content = new StringContent(serializedPayload, Encoding.UTF8, "application/json"),
+                };
+                if (!string.IsNullOrWhiteSpace(accessToken))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                }
 
-        if (!string.IsNullOrWhiteSpace(accessToken))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        }
+                return req;
+            },
+            delayAsync,
+            cancellationToken);
 
-        using var resp = await httpClient.SendAsync(req, cancellationToken);
         var raw = await resp.Content.ReadAsStringAsync(cancellationToken);
         if (!resp.IsSuccessStatusCode)
         {
@@ -529,6 +549,68 @@ public sealed class VertexAnthropicChatClient(
             ["role"] = role,
             ["content"] = blocks,
         });
+    }
+}
+
+internal static class LlmHttpRetry
+{
+    private const int MaxRetries = 3;
+    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
+
+    public static async Task<HttpResponseMessage> SendWithRetryAsync(
+        HttpClient httpClient,
+        Func<HttpRequestMessage> requestFactory,
+        Func<TimeSpan, CancellationToken, Task>? delayAsync,
+        CancellationToken cancellationToken)
+    {
+        var delay = delayAsync ?? Task.Delay;
+
+        for (var attempt = 0; ; attempt++)
+        {
+            using var req = requestFactory();
+            var resp = await httpClient.SendAsync(req, cancellationToken);
+
+            if (!IsTransientStatusCode(resp.StatusCode) || attempt >= MaxRetries)
+            {
+                return resp;
+            }
+
+            var wait = ComputeRetryDelay(resp.Headers.RetryAfter, attempt);
+            resp.Dispose();
+            await delay(wait, cancellationToken);
+        }
+    }
+
+    private static bool IsTransientStatusCode(System.Net.HttpStatusCode statusCode) =>
+        statusCode is System.Net.HttpStatusCode.TooManyRequests
+            or System.Net.HttpStatusCode.BadGateway
+            or System.Net.HttpStatusCode.ServiceUnavailable
+            or System.Net.HttpStatusCode.GatewayTimeout;
+
+    private static TimeSpan ComputeRetryDelay(RetryConditionHeaderValue? retryAfter, int attempt)
+    {
+        if (retryAfter is not null)
+        {
+            if (retryAfter.Delta is { } delta && delta > TimeSpan.Zero)
+            {
+                return delta > MaxRetryDelay ? MaxRetryDelay : delta;
+            }
+
+            if (retryAfter.Date is { } date)
+            {
+                var remaining = date - DateTimeOffset.UtcNow;
+                if (remaining > TimeSpan.Zero)
+                {
+                    return remaining > MaxRetryDelay ? MaxRetryDelay : remaining;
+                }
+            }
+        }
+
+        // Exponential backoff: 2s -> 4s -> 8s (+ small jitter to avoid thundering herd)
+        var baseSeconds = Math.Pow(2, attempt + 1);
+        var jitterMs = Random.Shared.Next(100, 500);
+        var computed = TimeSpan.FromSeconds(baseSeconds) + TimeSpan.FromMilliseconds(jitterMs);
+        return computed > MaxRetryDelay ? MaxRetryDelay : computed;
     }
 }
 

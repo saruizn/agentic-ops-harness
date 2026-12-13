@@ -43,7 +43,7 @@ var gitHubToken = Environment.GetEnvironmentVariable("GITHUB_TOKEN") ?? string.E
 var controlPlaneUrl = parsed.GetValueOrDefault("control-plane") ?? Environment.GetEnvironmentVariable("CONTROL_PLANE_URL");
 var ingestToken = parsed.GetValueOrDefault("ingest-token") ?? Environment.GetEnvironmentVariable("CONTROL_PLANE_INGEST_TOKEN") ?? string.Empty;
 
-using var sharedHttp = new HttpClient();
+using var sharedHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
 var llmOptions = Options.Create(new LlmProviderOptions
 {
     Provider = provider,
