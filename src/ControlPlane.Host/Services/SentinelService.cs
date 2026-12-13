@@ -16,6 +16,7 @@ public sealed class SentinelOptions
     public const string SectionName = "Sentinel";
 
     public string IngestToken { get; set; } = "dev-sentinel-ingest-token";
+    public string AdminToken { get; set; } = string.Empty;
     public string DefaultRepository { get; set; } = string.Empty;
 }
 

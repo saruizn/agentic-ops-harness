@@ -9,6 +9,7 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__HarnessDb: "Data Source=/app/data/harness.db"
       Sentinel__IngestToken: "${SENTINEL_INGEST_TOKEN:-change-me-ingest-token}"
+      Sentinel__AdminToken: "${CONTROL_PLANE_ADMIN_TOKEN:-}"
       Sentinel__DefaultRepository: "${TARGET_REPOSITORY:-}"
       GitHub__Token: "${GITHUB_TOKEN:-}"
       GitHub__WebhookSecret: "${GITHUB_WEBHOOK_SECRET:-change-me-webhook-secret}"
@@ -18,6 +19,7 @@ services:
       Llm__ApiKey: "${LLM_API_KEY:-}"
       Llm__SentinelModel: "${LLM_SENTINEL_MODEL:-gpt-4.1-mini}"
       Llm__ImplementerModel: "${LLM_IMPLEMENTER_MODEL:-gpt-4.1}"
+      Llm__ReasoningEffort: "${LLM_REASONING_EFFORT:-}"
       Policy__AllowedRepositories__0: "${TARGET_REPOSITORY:-}"
       Policy__AllowedApprovers__0: "${ALLOWED_APPROVER:-}"
       Policy__DailyRunLimit: "${DAILY_RUN_LIMIT:-10}"
@@ -26,7 +28,7 @@ services:
     mem_limit: 256m
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8090/health || exit 1"]
+      test: ["CMD", "dotnet", "/app/ControlPlane.Host.dll", "--healthcheck", "http://localhost:8090/health"]
       interval: 15s
       timeout: 5s
       retries: 5

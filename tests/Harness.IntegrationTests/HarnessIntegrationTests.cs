@@ -67,6 +67,7 @@ public sealed class ControlPlaneWebFactory : WebApplicationFactory<Program>, IAs
     private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"harness-it-{Guid.NewGuid():N}.db");
 
     public const string TestIngestToken = "it-ingest-secret";
+    public const string TestAdminToken = "it-admin-secret";
     public const string TestWebhookSecret = "it-webhook-secret";
 
     public SpyGitHubGateway GitHubSpy { get; } = new();
@@ -79,6 +80,7 @@ public sealed class ControlPlaneWebFactory : WebApplicationFactory<Program>, IAs
             {
                 ["ConnectionStrings:HarnessDb"] = $"Data Source={_dbPath}",
                 ["Sentinel:IngestToken"] = TestIngestToken,
+                ["Sentinel:AdminToken"] = TestAdminToken,
                 ["Sentinel:DefaultRepository"] = "acme/demo-service",
                 ["GitHub:WebhookSecret"] = TestWebhookSecret,
                 ["Llm:Provider"] = "Mock",
@@ -288,19 +290,30 @@ public sealed class ControlPlaneIntegrationTests(ControlPlaneWebFactory factory)
         using var prResp = await SendSignedWebhookAsync(client, "pull_request", prMergedJson);
         prResp.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        // 6. Enable Kill Switch and verify dispatch is blocked, then turn off again
-        using var ksOn = await client.PostAsJsonAsync(
+        // 6. Kill Switch requires AdminToken, blocks dispatch when enabled, then turns off again
+        using var ksUnauth = await client.PostAsJsonAsync(
             "/api/control/kill-switch",
-            new { enabled = true, reason = "Emergency test", updatedBy = "alice" });
+            new { enabled = true, reason = "Unauthorized attempt", updatedBy = "stranger" });
+        ksUnauth.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var ksOnReq = new HttpRequestMessage(HttpMethod.Post, "/api/control/kill-switch")
+        {
+            Content = JsonContent.Create(new { enabled = true, reason = "Emergency test", updatedBy = "alice" }),
+        };
+        ksOnReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestAdminToken);
+        using var ksOn = await client.SendAsync(ksOnReq);
         ksOn.StatusCode.ShouldBe(HttpStatusCode.OK);
 
         using var ksBlocked = await SendSignedWebhookAsync(client, "issues", labeledJson);
         var ksDoc = JsonDocument.Parse(await ksBlocked.Content.ReadAsStringAsync());
         ksDoc.RootElement.GetProperty("outcome").GetProperty("decision").GetProperty("code").GetString().ShouldBe("KILL_SWITCH_ACTIVE");
 
-        using var ksOff = await client.PostAsJsonAsync(
-            "/api/control/kill-switch",
-            new { enabled = false, reason = (string?)null, updatedBy = "alice" });
+        using var ksOffReq = new HttpRequestMessage(HttpMethod.Post, "/api/control/kill-switch")
+        {
+            Content = JsonContent.Create(new { enabled = false, reason = (string?)null, updatedBy = "alice" }),
+        };
+        ksOffReq.Headers.Add("X-Admin-Token", ControlPlaneWebFactory.TestAdminToken);
+        using var ksOff = await client.SendAsync(ksOffReq);
         ksOff.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
@@ -360,12 +373,49 @@ public sealed class ControlPlaneIntegrationTests(ControlPlaneWebFactory factory)
         factory.GitHubSpy.CreatedIssues.Count.ShouldBe(initialIssues + 1);
         factory.GitHubSpy.CreatedIssues[^1].Labels.ShouldContain("mcp-ux");
 
-        // Approve ai-fix from Dashboard
-        using var approveResp = await client.PostAsJsonAsync(
+        // Approve ai-fix from Dashboard requires AdminToken
+        using var unauthApprove = await client.PostAsJsonAsync(
             $"/api/incidents/{incidentId:D}/approve-fix",
             new { approver = "alice" });
+        unauthApprove.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var approveReq = new HttpRequestMessage(HttpMethod.Post, $"/api/incidents/{incidentId:D}/approve-fix")
+        {
+            Content = JsonContent.Create(new { approver = "alice" }),
+        };
+        approveReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestAdminToken);
+        using var approveResp = await client.SendAsync(approveReq);
         approveResp.StatusCode.ShouldBe(HttpStatusCode.OK);
         factory.GitHubSpy.DispatchedWorkflows.Count.ShouldBe(initialDispatches + 1);
+    }
+
+    [Fact]
+    public async Task IngestAndAdminEndpointsFailClosedInProductionWhenTokensAreUnset()
+    {
+        using var prodFactory = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Production");
+            builder.ConfigureAppConfiguration((_, cfg) =>
+            {
+                cfg.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Sentinel:IngestToken"] = string.Empty,
+                    ["Sentinel:AdminToken"] = string.Empty,
+                });
+            });
+        });
+
+        using var client = prodFactory.CreateClient();
+
+        using var ingestResp = await client.PostAsync(
+            new Uri("/otlp/v1/traces", UriKind.Relative),
+            new StringContent("{}", Encoding.UTF8, "application/json"));
+        ingestResp.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var ksResp = await client.PostAsJsonAsync(
+            "/api/control/kill-switch",
+            new { enabled = true, reason = "Should be denied", updatedBy = "stranger" });
+        ksResp.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 
     private static async Task<HttpResponseMessage> SendSignedWebhookAsync(HttpClient client, string eventName, string jsonBody)

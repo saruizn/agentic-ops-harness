@@ -407,6 +407,35 @@
       </div>` : '';
   }
 
+  function getAdminHeaders() {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = sessionStorage.getItem('harness_admin_token');
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return headers;
+  }
+
+  async function postAdminAction(url, body) {
+    let res = await fetch(url, {
+      method: 'POST',
+      headers: getAdminHeaders(),
+      body: JSON.stringify(body),
+    });
+    if (res.status === 401) {
+      const entered = window.prompt('Admin token required for this action:');
+      if (!entered) return res;
+      sessionStorage.setItem('harness_admin_token', entered.trim());
+      res = await fetch(url, {
+        method: 'POST',
+        headers: getAdminHeaders(),
+        body: JSON.stringify(body),
+      });
+      if (res.status === 401) {
+        sessionStorage.removeItem('harness_admin_token');
+      }
+    }
+    return res;
+  }
+
   async function refreshDashboard() {
     const res = await fetch('/api/dashboard');
     snapshot = await res.json();
@@ -417,25 +446,25 @@
   async function togglePause() {
     if (!snapshot) return;
     const next = !snapshot.state.killSwitchEnabled;
-    await fetch('/api/control/kill-switch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        enabled: next,
-        reason: next ? 'Paused manually from control center' : null,
-        updatedBy: 'human-dashboard',
-      }),
+    const res = await postAdminAction('/api/control/kill-switch', {
+      enabled: next,
+      reason: next ? 'Paused manually from control center' : null,
+      updatedBy: 'human-dashboard',
     });
+    if (!res.ok) {
+      showToast('Unauthorized — valid admin token required.');
+      return;
+    }
     showToast(next ? 'Automations paused' : 'Automations resumed');
     await refreshDashboard();
   }
 
   async function approveFix(incidentId) {
-    const res = await fetch(`/api/incidents/${incidentId}/approve-fix`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
+    const res = await postAdminAction(`/api/incidents/${incidentId}/approve-fix`, {});
+    if (res.status === 401) {
+      showToast('Unauthorized — valid admin token required.');
+      return;
+    }
     if (!res.ok) {
       showToast('Could not start automated fix.');
       return;
