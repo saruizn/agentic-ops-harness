@@ -160,6 +160,17 @@ public sealed class SecurityAndAiTests
     }
 
     [Fact]
+    public void RestGitHubGatewayValidatesRepositorySlug()
+    {
+        RestGitHubGateway.ValidateRepositorySlug("saruizn/agentic-household-mcp").ShouldBe("saruizn/agentic-household-mcp");
+
+        Should.Throw<ArgumentException>(() => RestGitHubGateway.ValidateRepositorySlug("../evil/repo"));
+        Should.Throw<ArgumentException>(() => RestGitHubGateway.ValidateRepositorySlug("owner/repo?foo=bar"));
+        Should.Throw<ArgumentException>(() => RestGitHubGateway.ValidateRepositorySlug("owner/repo/extra"));
+        Should.Throw<ArgumentException>(() => RestGitHubGateway.ValidateRepositorySlug(" "));
+    }
+
+    [Fact]
     public async Task BudgetedChatClientEnforcesTokenCeiling()
     {
         var tracker = new TokenBudgetTracker(100);

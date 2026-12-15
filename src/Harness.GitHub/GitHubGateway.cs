@@ -110,12 +110,42 @@ public interface IGitHubGateway
         CancellationToken cancellationToken = default);
 }
 
-public sealed class RestGitHubGateway(
+public sealed partial class RestGitHubGateway(
     HttpClient httpClient,
     IOptions<GitHubOptions> options,
     ILogger<RestGitHubGateway> logger) : IGitHubGateway
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    [System.Text.RegularExpressions.GeneratedRegex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", System.Text.RegularExpressions.RegexOptions.Compiled)]
+    private static partial System.Text.RegularExpressions.Regex RepoSlugRegex();
+
+    [System.Text.RegularExpressions.GeneratedRegex("^[A-Za-z0-9._-]+$", System.Text.RegularExpressions.RegexOptions.Compiled)]
+    private static partial System.Text.RegularExpressions.Regex WorkflowFileRegex();
+
+    public static string ValidateRepositorySlug(string repository)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repository);
+        var trimmed = repository.Trim();
+        if (!RepoSlugRegex().IsMatch(trimmed) || trimmed.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"Invalid GitHub repository slug: '{repository}'. Expected 'owner/repo'.", nameof(repository));
+        }
+
+        return trimmed;
+    }
+
+    private static string ValidateWorkflowFile(string workflowFile)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowFile);
+        var trimmed = workflowFile.Trim();
+        if (!WorkflowFileRegex().IsMatch(trimmed) || trimmed.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"Invalid GitHub workflow file name: '{workflowFile}'.", nameof(workflowFile));
+        }
+
+        return trimmed;
+    }
 
     public async Task<int> CreateIssueAsync(
         string repository,
@@ -124,15 +154,16 @@ public sealed class RestGitHubGateway(
         IReadOnlyCollection<string> labels,
         CancellationToken cancellationToken = default)
     {
+        var validRepo = ValidateRepositorySlug(repository);
         if (string.IsNullOrWhiteSpace(options.Value.Token))
         {
-            LogDryRun(logger, "CreateIssue", repository, null);
+            LogDryRun(logger, "CreateIssue", validRepo, null);
             return RandomNumberGenerator.GetInt32(1000, 9999);
         }
 
         using var resp = await SendAsync(
             HttpMethod.Post,
-            $"/repos/{repository}/issues",
+            $"/repos/{validRepo}/issues",
             new { title, body, labels },
             cancellationToken);
 
@@ -146,15 +177,16 @@ public sealed class RestGitHubGateway(
         string commentBody,
         CancellationToken cancellationToken = default)
     {
+        var validRepo = ValidateRepositorySlug(repository);
         if (string.IsNullOrWhiteSpace(options.Value.Token))
         {
-            LogDryRun(logger, "CommentOnIssue", $"{repository}#{issueNumber}", null);
+            LogDryRun(logger, "CommentOnIssue", $"{validRepo}#{issueNumber}", null);
             return;
         }
 
         using var _ = await SendAsync(
             HttpMethod.Post,
-            $"/repos/{repository}/issues/{issueNumber}/comments",
+            $"/repos/{validRepo}/issues/{issueNumber}/comments",
             new { body = commentBody },
             cancellationToken);
     }
@@ -165,15 +197,16 @@ public sealed class RestGitHubGateway(
         IReadOnlyCollection<string> labels,
         CancellationToken cancellationToken = default)
     {
+        var validRepo = ValidateRepositorySlug(repository);
         if (string.IsNullOrWhiteSpace(options.Value.Token))
         {
-            LogDryRun(logger, "AddLabels", $"{repository}#{issueNumber}", null);
+            LogDryRun(logger, "AddLabels", $"{validRepo}#{issueNumber}", null);
             return;
         }
 
         using var _ = await SendAsync(
             HttpMethod.Post,
-            $"/repos/{repository}/issues/{issueNumber}/labels",
+            $"/repos/{validRepo}/issues/{issueNumber}/labels",
             new { labels },
             cancellationToken);
     }
@@ -184,15 +217,16 @@ public sealed class RestGitHubGateway(
         string label,
         CancellationToken cancellationToken = default)
     {
+        var validRepo = ValidateRepositorySlug(repository);
         if (string.IsNullOrWhiteSpace(options.Value.Token))
         {
-            LogDryRun(logger, "RemoveLabel", $"{repository}#{issueNumber}", null);
+            LogDryRun(logger, "RemoveLabel", $"{validRepo}#{issueNumber}", null);
             return;
         }
 
         using var _ = await SendAsync(
             HttpMethod.Delete,
-            $"/repos/{repository}/issues/{issueNumber}/labels/{Uri.EscapeDataString(label)}",
+            $"/repos/{validRepo}/issues/{issueNumber}/labels/{Uri.EscapeDataString(label)}",
             payload: null,
             cancellationToken);
     }
@@ -202,6 +236,7 @@ public sealed class RestGitHubGateway(
         int issueNumber,
         CancellationToken cancellationToken = default)
     {
+        var validRepo = ValidateRepositorySlug(repository);
         if (string.IsNullOrWhiteSpace(options.Value.Token))
         {
             return new GitHubIssueSummary(issueNumber, $"DryRun Issue #{issueNumber}", "DryRun body", ["ai-ready"]);
@@ -209,7 +244,7 @@ public sealed class RestGitHubGateway(
 
         using var resp = await SendAsync(
             HttpMethod.Get,
-            $"/repos/{repository}/issues/{issueNumber}",
+            $"/repos/{validRepo}/issues/{issueNumber}",
             payload: null,
             cancellationToken);
 
@@ -234,15 +269,16 @@ public sealed class RestGitHubGateway(
         string baseBranch,
         CancellationToken cancellationToken = default)
     {
+        var validRepo = ValidateRepositorySlug(repository);
         if (string.IsNullOrWhiteSpace(options.Value.Token))
         {
-            LogDryRun(logger, "CreatePullRequest", repository, null);
+            LogDryRun(logger, "CreatePullRequest", validRepo, null);
             return RandomNumberGenerator.GetInt32(100, 999);
         }
 
         using var resp = await SendAsync(
             HttpMethod.Post,
-            $"/repos/{repository}/pulls",
+            $"/repos/{validRepo}/pulls",
             new { title, body, head = headBranch, @base = baseBranch },
             cancellationToken);
 
@@ -259,14 +295,15 @@ public sealed class RestGitHubGateway(
         int tokenBudget,
         CancellationToken cancellationToken = default)
     {
+        var validTarget = ValidateRepositorySlug(targetRepository);
         if (string.IsNullOrWhiteSpace(options.Value.Token))
         {
-            LogDryRun(logger, "DispatchImplementerWorkflow", $"{targetRepository}#{issueNumber}", null);
+            LogDryRun(logger, "DispatchImplementerWorkflow", $"{validTarget}#{issueNumber}", null);
             return;
         }
 
-        var harnessRepo = options.Value.HarnessRepository;
-        var workflowFile = options.Value.ImplementerWorkflowFile;
+        var harnessRepo = ValidateRepositorySlug(options.Value.HarnessRepository);
+        var workflowFile = ValidateWorkflowFile(options.Value.ImplementerWorkflowFile);
         using var _ = await SendAsync(
             HttpMethod.Post,
             $"/repos/{harnessRepo}/actions/workflows/{workflowFile}/dispatches",
@@ -275,7 +312,7 @@ public sealed class RestGitHubGateway(
                 @ref = options.Value.DefaultRef,
                 inputs = new Dictionary<string, string>
                 {
-                    ["target_repository"] = targetRepository,
+                    ["target_repository"] = validTarget,
                     ["issue_number"] = issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     ["mode"] = mode,
                     ["run_id"] = runId.ToString("D"),
