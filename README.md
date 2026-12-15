@@ -77,7 +77,7 @@ Built on `Microsoft.Extensions.AI` (`IChatClient`) with an OpenAI-compatible HTT
 # 1. Create local configuration from template (gitignored)
 cp src/ControlPlane.Host/appsettings.example.json src/ControlPlane.Host/appsettings.json
 
-# 2. Build (TreatWarningsAsErrors=true) and run all 3 test layers (25 tests)
+# 2. Build (TreatWarningsAsErrors=true) and run all 3 test layers (27 tests)
 dotnet build AgenticOpsHarness.sln --configuration Release
 dotnet test AgenticOpsHarness.sln --configuration Release --no-build
 
@@ -120,9 +120,9 @@ See the full chronological evaluation and test-growth log in **[`agentic-househo
 
 | Test Project | Category | Tests | What It Verifies |
 |---|---|---:|---|
-| `Harness.UnitTests` | `Unit` | **16** | Policy Gate (Kill Switch, approvers, allow-lists, daily cap, protected paths, TDD), HMAC-SHA256 verification, `BudgetedChatClient` ceilings, HTTP `429`/`503` exponential backoff + `Retry-After`, YAML loader, JSONPath oracles, `ImplementerRunner` sandbox & canonical traversal guards. |
+| `Harness.UnitTests` | `Unit` | **17** | Policy Gate (Kill Switch, approvers, allow-lists, daily cap, protected paths, TDD), HMAC-SHA256 verification, repository slug validation, `BudgetedChatClient` ceilings, HTTP `429`/`503` exponential backoff + `Retry-After`, YAML loader, JSONPath oracles, `ImplementerRunner` sandbox & canonical traversal guards. |
 | `Harness.Architecture.Tests` | `Architecture` | **3** | Strict zero-dependency domain (`Harness.Core`) and automated proof that zero harness assemblies couple to any target repo. |
-| `Harness.IntegrationTests` | `Integration` | **6** | Real SQLite WAL + EF Core migrations over `WebApplicationFactory` (fail-closed OTLP/admin auth, GitHub HMAC webhooks, Kill Switch, Eval ingest, 1-click approve) + live `McpSimulatorRunner` against an in-process MCP server verifying 1-turn error self-correction. |
+| `Harness.IntegrationTests` | `Integration` | **7** | Real SQLite WAL + EF Core migrations over `WebApplicationFactory` (fail-closed/fail-fast OTLP & admin auth, Sentinel repo allow-lists, GitHub HMAC webhooks, active-run dispatch deduplication, Kill Switch, Eval ingest, 1-click approve) + live `McpSimulatorRunner` against an in-process MCP server verifying 1-turn error self-correction. |
 
 ---
 
