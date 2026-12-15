@@ -576,6 +576,35 @@ public sealed class ControlPlaneIntegrationTests(ControlPlaneWebFactory factory)
         factory.GitHubSpy.DispatchedWorkflows.Count.ShouldBe(initialDispatches + 1);
     }
 
+    [Fact]
+    public async Task MalformedOtlpAndWebhookPayloadsReturnBadRequestInsteadOfServerError()
+    {
+        using var client = factory.CreateClient();
+
+        using var badOtlpReq = new HttpRequestMessage(HttpMethod.Post, "/otlp/v1/traces")
+        {
+            Content = new StringContent("{not-valid-json", Encoding.UTF8, "application/json"),
+        };
+        badOtlpReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestIngestToken);
+        using var badOtlpResp = await client.SendAsync(badOtlpReq);
+        badOtlpResp.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+
+        using var badWebhookJsonResp = await SendSignedWebhookAsync(client, "issues", "{truncated");
+        badWebhookJsonResp.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+
+        const string missingIssueNumber = """
+        {
+          "action": "labeled",
+          "repository": { "full_name": "acme/demo-service" },
+          "label": { "name": "ai-fix" },
+          "issue": {},
+          "sender": { "login": "alice" }
+        }
+        """;
+        using var missingNumResp = await SendSignedWebhookAsync(client, "issues", missingIssueNumber);
+        missingNumResp.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
     private static async Task<HttpResponseMessage> SendSignedWebhookAsync(HttpClient client, string eventName, string jsonBody)
     {
         var bytes = Encoding.UTF8.GetBytes(jsonBody);
