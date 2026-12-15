@@ -39,6 +39,9 @@ on:
         default: 'dotnet build && dotnet test --filter "Category=Unit|Category=Architecture"'
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   implement:
     runs-on: ubuntu-latest

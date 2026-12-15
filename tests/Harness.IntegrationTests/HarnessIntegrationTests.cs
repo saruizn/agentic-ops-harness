@@ -390,11 +390,11 @@ public sealed class ControlPlaneIntegrationTests(ControlPlaneWebFactory factory)
     }
 
     [Fact]
-    public async Task IngestAndAdminEndpointsFailClosedInProductionWhenTokensAreUnset()
+    public async Task IngestAndAdminEndpointsFailClosedWhenUnsetAndProductionFailsFast()
     {
-        using var prodFactory = factory.WithWebHostBuilder(builder =>
+        using var stagingFactory = factory.WithWebHostBuilder(builder =>
         {
-            builder.UseEnvironment("Production");
+            builder.UseEnvironment("Staging");
             builder.ConfigureAppConfiguration((_, cfg) =>
             {
                 cfg.AddInMemoryCollection(new Dictionary<string, string?>
@@ -405,7 +405,7 @@ public sealed class ControlPlaneIntegrationTests(ControlPlaneWebFactory factory)
             });
         });
 
-        using var client = prodFactory.CreateClient();
+        using var client = stagingFactory.CreateClient();
 
         using var ingestResp = await client.PostAsync(
             new Uri("/otlp/v1/traces", UriKind.Relative),
@@ -416,6 +416,164 @@ public sealed class ControlPlaneIntegrationTests(ControlPlaneWebFactory factory)
             "/api/control/kill-switch",
             new { enabled = true, reason = "Should be denied", updatedBy = "stranger" });
         ksResp.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var prodFactory = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Production");
+            builder.ConfigureAppConfiguration((_, cfg) =>
+            {
+                cfg.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Sentinel:IngestToken"] = "dev-sentinel-ingest-token",
+                    ["Sentinel:AdminToken"] = string.Empty,
+                });
+            });
+        });
+
+        Should.Throw<InvalidOperationException>(() => prodFactory.CreateClient());
+    }
+
+    [Fact]
+    public async Task SentinelBlocksDisallowedRepositoriesAndOrchestratorPreventsDuplicateDispatches()
+    {
+        using var client = factory.CreateClient();
+        var initialIssues = factory.GitHubSpy.CreatedIssues.Count;
+        var initialDispatches = factory.GitHubSpy.DispatchedWorkflows.Count;
+        var initialLabels = factory.GitHubSpy.AddedLabels.Count;
+
+        // 1. OTLP span for a repository outside AllowedRepositories must NOT open a GitHub issue
+        const string disallowedOtlp = """
+        {
+          "resourceSpans": [
+            {
+              "resource": {
+                "attributes": [
+                  { "key": "service.name", "value": { "stringValue": "RogueHost" } },
+                  { "key": "vcs.repository", "value": { "stringValue": "evil/unlisted-repo" } }
+                ]
+              },
+              "scopeSpans": [
+                {
+                  "spans": [
+                    {
+                      "traceId": "rogue1",
+                      "name": "POST /boom",
+                      "status": { "code": 2, "message": "Boom" },
+                      "attributes": [
+                        { "key": "exception.type", "value": { "stringValue": "InvalidOperationException" } }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """;
+
+        using var rogueReq = new HttpRequestMessage(HttpMethod.Post, "/otlp/v1/traces")
+        {
+            Content = new StringContent(disallowedOtlp, Encoding.UTF8, "application/json"),
+        };
+        rogueReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestIngestToken);
+        using var rogueResp = await client.SendAsync(rogueReq);
+        rogueResp.StatusCode.ShouldBe(HttpStatusCode.OK);
+        factory.GitHubSpy.CreatedIssues.Count.ShouldBe(initialIssues);
+
+        // 2. Create a valid incident so we can test approve-fix under Kill Switch and duplicate webhook protection
+        const string validOtlp = """
+        {
+          "resourceSpans": [
+            {
+              "resource": {
+                "attributes": [
+                  { "key": "service.name", "value": { "stringValue": "DedupHost" } },
+                  { "key": "vcs.repository", "value": { "stringValue": "acme/demo-service" } }
+                ]
+              },
+              "scopeSpans": [
+                {
+                  "spans": [
+                    {
+                      "traceId": "dedup1",
+                      "name": "POST /dedup-check",
+                      "status": { "code": 2, "message": "Dedup error" },
+                      "attributes": [
+                        { "key": "exception.type", "value": { "stringValue": "TimeoutException" } }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """;
+
+        using var validReq = new HttpRequestMessage(HttpMethod.Post, "/otlp/v1/traces")
+        {
+            Content = new StringContent(validOtlp, Encoding.UTF8, "application/json"),
+        };
+        validReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestIngestToken);
+        using var validResp = await client.SendAsync(validReq);
+        validResp.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var validDoc = JsonDocument.Parse(await validResp.Content.ReadAsStringAsync());
+        var incidentId = validDoc.RootElement.GetProperty("outcomes")[0].GetProperty("incidentId").GetGuid();
+        var issueNumber = validDoc.RootElement.GetProperty("outcomes")[0].GetProperty("gitHubIssueNumber").GetInt32();
+
+        // Enable Kill Switch -> approve-fix must NOT add ai-fix label or dispatch
+        using var ksOnReq = new HttpRequestMessage(HttpMethod.Post, "/api/control/kill-switch")
+        {
+            Content = JsonContent.Create(new { enabled = true, reason = "Pause before approve", updatedBy = "alice" }),
+        };
+        ksOnReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestAdminToken);
+        using var ksOnResp = await client.SendAsync(ksOnReq);
+        ksOnResp.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        using var blockedApproveReq = new HttpRequestMessage(HttpMethod.Post, $"/api/incidents/{incidentId:D}/approve-fix")
+        {
+            Content = JsonContent.Create(new { approver = "alice" }),
+        };
+        blockedApproveReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestAdminToken);
+        using var blockedApproveResp = await client.SendAsync(blockedApproveReq);
+        blockedApproveResp.StatusCode.ShouldBe(HttpStatusCode.OK);
+        factory.GitHubSpy.DispatchedWorkflows.Count.ShouldBe(initialDispatches);
+        factory.GitHubSpy.AddedLabels.Count.ShouldBe(initialLabels);
+
+        // Disable Kill Switch -> approve-fix dispatches ONCE and adds label ONCE
+        using var ksOffReq = new HttpRequestMessage(HttpMethod.Post, "/api/control/kill-switch")
+        {
+            Content = JsonContent.Create(new { enabled = false, reason = (string?)null, updatedBy = "alice" }),
+        };
+        ksOffReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestAdminToken);
+        using var ksOffResp = await client.SendAsync(ksOffReq);
+        ksOffResp.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        using var okApproveReq = new HttpRequestMessage(HttpMethod.Post, $"/api/incidents/{incidentId:D}/approve-fix")
+        {
+            Content = JsonContent.Create(new { approver = "alice" }),
+        };
+        okApproveReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestAdminToken);
+        using var okApproveResp = await client.SendAsync(okApproveReq);
+        okApproveResp.StatusCode.ShouldBe(HttpStatusCode.OK);
+        factory.GitHubSpy.DispatchedWorkflows.Count.ShouldBe(initialDispatches + 1);
+        factory.GitHubSpy.AddedLabels.Count.ShouldBe(initialLabels + 1);
+
+        // Simulated GitHub issues.labeled webhook echoing ai-fix back -> deduplicated, NO second dispatch
+        var webhookJson = $$"""
+        {
+          "action": "labeled",
+          "repository": { "full_name": "acme/demo-service" },
+          "label": { "name": "ai-fix" },
+          "issue": { "number": {{issueNumber}} },
+          "sender": { "login": "alice" }
+        }
+        """;
+        using var echoResp = await SendSignedWebhookAsync(client, "issues", webhookJson);
+        echoResp.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var echoDoc = JsonDocument.Parse(await echoResp.Content.ReadAsStringAsync());
+        echoDoc.RootElement.GetProperty("outcome").GetProperty("decision").GetProperty("code").GetString().ShouldBe("ACTIVE_RUN_ALREADY_EXISTS");
+        factory.GitHubSpy.DispatchedWorkflows.Count.ShouldBe(initialDispatches + 1);
     }
 
     private static async Task<HttpResponseMessage> SendSignedWebhookAsync(HttpClient client, string eventName, string jsonBody)

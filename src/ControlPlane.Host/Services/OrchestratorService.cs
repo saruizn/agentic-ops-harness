@@ -90,6 +90,26 @@ public sealed class OrchestratorService(
             state.KillSwitchEnabled,
             runsToday);
 
+        if (decision.IsAllowed)
+        {
+            var hasActiveRun = await dbContext.AgentRuns
+                .AsNoTracking()
+                .AnyAsync(
+                    r => r.Repository == repository &&
+                         r.IssueNumber == issueNumber &&
+                         (r.Status == AgentRunStatus.Queued ||
+                          r.Status == AgentRunStatus.Dispatched ||
+                          r.Status == AgentRunStatus.Running),
+                    cancellationToken);
+
+            if (hasActiveRun)
+            {
+                decision = PolicyDecision.Deny(
+                    "ACTIVE_RUN_ALREADY_EXISTS",
+                    $"Ya existe una ejecución activa para '{repository}#{issueNumber}'. Se evita un despacho duplicado.");
+            }
+        }
+
         var mode = string.Equals(triggerLabel.Trim(), "ai-fix", StringComparison.OrdinalIgnoreCase)
             ? AgentRunMode.BugTdd
             : AgentRunMode.Feature;
@@ -141,18 +161,23 @@ public sealed class OrchestratorService(
             return null;
         }
 
-        await gitHubGateway.AddLabelsAsync(
-            incident.Repository,
-            incident.GitHubIssueNumber.Value,
-            ["ai-fix"],
-            cancellationToken);
-
-        return await TryDispatchImplementerAsync(
+        var outcome = await TryDispatchImplementerAsync(
             incident.Repository,
             incident.GitHubIssueNumber.Value,
             "ai-fix",
             approverActor,
             cancellationToken);
+
+        if (outcome.Decision.IsAllowed)
+        {
+            await gitHubGateway.AddLabelsAsync(
+                incident.Repository,
+                incident.GitHubIssueNumber.Value,
+                ["ai-fix"],
+                cancellationToken);
+        }
+
+        return outcome;
     }
 
     public async Task<AgentRun?> CompleteRunAsync(

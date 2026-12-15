@@ -20,6 +20,9 @@ on:
         default: "gpt-4.1-mini"
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   simulate:
     runs-on: ubuntu-latest

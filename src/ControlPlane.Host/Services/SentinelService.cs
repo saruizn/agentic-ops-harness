@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ControlPlane.Host.Persistence;
 using Harness.AI;
 using Harness.Core.Domain;
@@ -15,7 +17,7 @@ public sealed class SentinelOptions
 {
     public const string SectionName = "Sentinel";
 
-    public string IngestToken { get; set; } = "dev-sentinel-ingest-token";
+    public string IngestToken { get; set; } = string.Empty;
     public string AdminToken { get; set; } = string.Empty;
     public string DefaultRepository { get; set; } = string.Empty;
 }
@@ -55,81 +57,129 @@ public sealed record EvalReportSubmission(
     string SummaryMarkdown,
     IReadOnlyCollection<EvalScenarioSubmission> Scenarios);
 
-public sealed class SentinelService(
+public sealed partial class SentinelService(
     HarnessDbContext dbContext,
     IChatClientFactory chatClientFactory,
     IGitHubGateway gitHubGateway,
     IOptions<PolicyOptions> policyOptions,
     IOptions<LlmProviderOptions> llmOptions)
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> SignatureLocks = new(StringComparer.Ordinal);
+
+    [GeneratedRegex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", RegexOptions.Compiled)]
+    private static partial Regex RepositorySlugRegex();
+
     public async Task<IncidentIngestOutcome> IngestIncidentAsync(
         IncidentIngestInput input,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        var now = DateTimeOffset.UtcNow;
-        var cooldown = TimeSpan.FromHours(Math.Max(1, policyOptions.Value.IncidentCooldownHours));
         var signature = PolicyGateEvaluator.ComputeIncidentSignature(
             input.Repository,
             input.ServiceName,
             input.RequestName,
             input.ExceptionType);
 
-        var existing = await dbContext.Incidents
-            .OrderByDescending(i => i.LastSeenAtUtc)
-            .FirstOrDefaultAsync(i => i.Signature == signature, cancellationToken);
-
-        if (!PolicyGateEvaluator.ShouldOpenNewGitHubIssue(existing, now))
+        if (!IsAllowedRepository(input.Repository, policyOptions.Value))
         {
-            existing!.RecordOccurrence(input.TraceId, now, cooldown);
-            await dbContext.SaveChangesAsync(cancellationToken);
             return new IncidentIngestOutcome(
-                existing.Id,
+                Guid.Empty,
                 signature,
                 IsNewIncident: false,
-                existing.OccurrenceCount,
-                existing.GitHubIssueNumber);
+                OccurrenceCount: 0,
+                GitHubIssueNumber: null);
         }
 
-        var triageHypothesis = await RunLightweightTriageAsync(input, cancellationToken);
-        var title = $"[SENTINEL] {input.ServiceName} | {input.RequestName} ({input.ExceptionType})";
-        var incident = new Incident(
-            input.Repository,
-            signature,
-            input.Source,
-            input.ServiceName,
-            input.RequestName,
-            input.ExceptionType,
-            title,
-            triageHypothesis,
-            input.TraceId,
-            now,
-            cooldown);
+        var gate = SignatureLocks.GetOrAdd(signature, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var cooldown = TimeSpan.FromHours(Math.Max(1, policyOptions.Value.IncidentCooldownHours));
 
-        dbContext.Incidents.Add(incident);
+            var existing = await dbContext.Incidents
+                .OrderByDescending(i => i.LastSeenAtUtc)
+                .FirstOrDefaultAsync(i => i.Signature == signature, cancellationToken);
 
-        var issueLabels = input.Source == IncidentSource.McpSimulator
-            ? McpUxIssueLabels
-            : StandardIssueLabels;
+            if (!PolicyGateEvaluator.ShouldOpenNewGitHubIssue(existing, now))
+            {
+                existing!.RecordOccurrence(input.TraceId, now, cooldown);
+                await dbContext.SaveChangesAsync(cancellationToken);
+                return new IncidentIngestOutcome(
+                    existing.Id,
+                    signature,
+                    IsNewIncident: false,
+                    existing.OccurrenceCount,
+                    existing.GitHubIssueNumber);
+            }
 
-        var issueBody = BuildIssueBody(input, signature, triageHypothesis);
-        var issueNumber = await gitHubGateway.CreateIssueAsync(
-            input.Repository,
-            title,
-            issueBody,
-            issueLabels,
-            cancellationToken);
+            var triageHypothesis = await RunLightweightTriageAsync(input, cancellationToken);
+            var title = $"[SENTINEL] {input.ServiceName} | {input.RequestName} ({input.ExceptionType})";
+            var incident = new Incident(
+                input.Repository.Trim(),
+                signature,
+                input.Source,
+                input.ServiceName,
+                input.RequestName,
+                input.ExceptionType,
+                title,
+                triageHypothesis,
+                input.TraceId,
+                now,
+                cooldown);
 
-        incident.AttachGitHubIssue(issueNumber);
-        await dbContext.SaveChangesAsync(cancellationToken);
+            dbContext.Incidents.Add(incident);
+            await dbContext.SaveChangesAsync(cancellationToken);
 
-        return new IncidentIngestOutcome(
-            incident.Id,
-            signature,
-            IsNewIncident: true,
-            incident.OccurrenceCount,
-            incident.GitHubIssueNumber);
+            var issueLabels = input.Source == IncidentSource.McpSimulator
+                ? McpUxIssueLabels
+                : StandardIssueLabels;
+
+            var issueBody = BuildIssueBody(input, signature, triageHypothesis);
+            var issueNumber = await gitHubGateway.CreateIssueAsync(
+                incident.Repository,
+                title,
+                issueBody,
+                issueLabels,
+                cancellationToken);
+
+            incident.AttachGitHubIssue(issueNumber);
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            return new IncidentIngestOutcome(
+                incident.Id,
+                signature,
+                IsNewIncident: true,
+                incident.OccurrenceCount,
+                incident.GitHubIssueNumber);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static bool IsAllowedRepository(string repository, PolicyOptions policy)
+    {
+        if (string.IsNullOrWhiteSpace(repository))
+        {
+            return false;
+        }
+
+        var trimmed = repository.Trim();
+        if (!RepositorySlugRegex().IsMatch(trimmed) || trimmed.Contains("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (policy.AllowedRepositories.Count == 0)
+        {
+            return true;
+        }
+
+        return policy.AllowedRepositories.Any(r =>
+            string.Equals(r.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
     }
 
     private static readonly string[] StandardIssueLabels = ["bug", "from-sentinel"];

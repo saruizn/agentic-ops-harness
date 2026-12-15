@@ -91,6 +91,10 @@ builder.Services.AddOpenTelemetry()
 
 var app = builder.Build();
 
+ValidateProductionSecurityTokens(
+    app.Services.GetRequiredService<IOptions<SentinelOptions>>().Value,
+    app.Environment);
+
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<HarnessDbContext>();
@@ -500,6 +504,26 @@ static bool FixedTimeTokenEquals(string provided, string expected)
     var expectedBytes = Encoding.UTF8.GetBytes(expected);
     return providedBytes.Length == expectedBytes.Length &&
            CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes);
+}
+
+static void ValidateProductionSecurityTokens(SentinelOptions options, IHostEnvironment environment)
+{
+    if (!environment.IsProduction())
+    {
+        return;
+    }
+
+    static bool IsInvalidProductionToken(string? value) =>
+        string.IsNullOrWhiteSpace(value) ||
+        string.Equals(value.Trim(), "dev-sentinel-ingest-token", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(value.Trim(), "change-me-ingest-token", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(value.Trim(), "change-me-admin-token", StringComparison.OrdinalIgnoreCase);
+
+    if (IsInvalidProductionToken(options.IngestToken) || IsInvalidProductionToken(options.AdminToken))
+    {
+        throw new InvalidOperationException(
+            "Production startup blocked: Sentinel:IngestToken and Sentinel:AdminToken must be explicitly configured with non-placeholder secrets.");
+    }
 }
 
 static void EnsureSqliteDirectoryExists(string connectionString)
