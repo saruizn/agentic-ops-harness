@@ -122,13 +122,25 @@ app.MapPost("/otlp/v1/traces", async (
         return Results.Unauthorized();
     }
 
-    using var doc = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
-    var outcomes = await sentinel.IngestOtlpTracesJsonAsync(
-        doc.RootElement,
-        sentinelOptions.Value.DefaultRepository,
-        ct);
+    JsonDocument doc;
+    try
+    {
+        doc = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+    }
+    catch (JsonException)
+    {
+        return Results.BadRequest(new { error = "Invalid OTLP JSON payload." });
+    }
 
-    return Results.Ok(new { ingestedCount = outcomes.Count, outcomes });
+    using (doc)
+    {
+        var outcomes = await sentinel.IngestOtlpTracesJsonAsync(
+            doc.RootElement,
+            sentinelOptions.Value.DefaultRepository,
+            ct);
+
+        return Results.Ok(new { ingestedCount = outcomes.Count, outcomes });
+    }
 });
 
 // 2. OTLP HTTP/JSON Log ingest (Sentinel)
@@ -143,13 +155,25 @@ app.MapPost("/otlp/v1/logs", async (
         return Results.Unauthorized();
     }
 
-    using var doc = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
-    var outcomes = await sentinel.IngestOtlpLogsJsonAsync(
-        doc.RootElement,
-        sentinelOptions.Value.DefaultRepository,
-        ct);
+    JsonDocument doc;
+    try
+    {
+        doc = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+    }
+    catch (JsonException)
+    {
+        return Results.BadRequest(new { error = "Invalid OTLP JSON payload." });
+    }
 
-    return Results.Ok(new { ingestedCount = outcomes.Count, outcomes });
+    using (doc)
+    {
+        var outcomes = await sentinel.IngestOtlpLogsJsonAsync(
+            doc.RootElement,
+            sentinelOptions.Value.DefaultRepository,
+            ct);
+
+        return Results.Ok(new { ingestedCount = outcomes.Count, outcomes });
+    }
 });
 
 // 3. GitHub Webhook receiver (HMAC-SHA256 verified)
@@ -171,92 +195,119 @@ app.MapPost("/webhooks/github", async (
     }
 
     var eventType = request.Headers["X-GitHub-Event"].FirstOrDefault() ?? string.Empty;
-    using var doc = JsonDocument.Parse(rawBytes);
-    var root = doc.RootElement;
-
-    var repository = root.TryGetProperty("repository", out var repoProp) &&
-                     repoProp.TryGetProperty("full_name", out var fullName)
-        ? fullName.GetString() ?? string.Empty
-        : string.Empty;
-
-    if (string.Equals(eventType, "workflow_run", StringComparison.OrdinalIgnoreCase))
+    JsonDocument doc;
+    try
     {
-        var action = root.TryGetProperty("action", out var act) ? act.GetString() : null;
-        if (string.Equals(action, "completed", StringComparison.OrdinalIgnoreCase) &&
-            root.TryGetProperty("workflow_run", out var wf))
+        doc = JsonDocument.Parse(rawBytes);
+    }
+    catch (JsonException)
+    {
+        return Results.BadRequest(new { error = "Invalid GitHub webhook JSON payload." });
+    }
+
+    using (doc)
+    {
+        var root = doc.RootElement;
+
+        var repository = root.TryGetProperty("repository", out var repoProp) &&
+                         repoProp.ValueKind == JsonValueKind.Object &&
+                         repoProp.TryGetProperty("full_name", out var fullName)
+            ? fullName.GetString() ?? string.Empty
+            : string.Empty;
+
+        if (string.Equals(eventType, "workflow_run", StringComparison.OrdinalIgnoreCase))
         {
-            var conclusion = wf.TryGetProperty("conclusion", out var conc) ? conc.GetString() : null;
-            if (string.Equals(conclusion, "failure", StringComparison.OrdinalIgnoreCase))
+            var action = root.TryGetProperty("action", out var act) ? act.GetString() : null;
+            if (string.Equals(action, "completed", StringComparison.OrdinalIgnoreCase) &&
+                root.TryGetProperty("workflow_run", out var wf) &&
+                wf.ValueKind == JsonValueKind.Object)
             {
-                var wfName = wf.TryGetProperty("name", out var n) ? n.GetString() ?? "CI" : "CI";
-                var htmlUrl = wf.TryGetProperty("html_url", out var u) ? u.GetString() ?? string.Empty : string.Empty;
-                var headBranch = wf.TryGetProperty("head_branch", out var b) ? b.GetString() ?? "main" : "main";
-                var outcome = await sentinel.IngestIncidentAsync(
-                    new IncidentIngestInput(
+                var conclusion = wf.TryGetProperty("conclusion", out var conc) ? conc.GetString() : null;
+                if (string.Equals(conclusion, "failure", StringComparison.OrdinalIgnoreCase))
+                {
+                    var wfName = wf.TryGetProperty("name", out var n) ? n.GetString() ?? "CI" : "CI";
+                    var htmlUrl = wf.TryGetProperty("html_url", out var u) ? u.GetString() ?? string.Empty : string.Empty;
+                    var headBranch = wf.TryGetProperty("head_branch", out var b) ? b.GetString() ?? "main" : "main";
+                    var outcome = await sentinel.IngestIncidentAsync(
+                        new IncidentIngestInput(
+                            repository,
+                            IncidentSource.GitHubCi,
+                            "GitHubActions",
+                            wfName,
+                            "WorkflowFailure",
+                            $"Workflow '{wfName}' failed on branch '{headBranch}'.",
+                            TraceId: null,
+                            ExtraContext: htmlUrl),
+                        ct);
+
+                    return Results.Ok(new { handled = "workflow_run", outcome });
+                }
+            }
+
+            return Results.Ok(new { handled = "workflow_run_ignored" });
+        }
+
+        if (string.Equals(eventType, "issues", StringComparison.OrdinalIgnoreCase))
+        {
+            var action = root.TryGetProperty("action", out var act) ? act.GetString() : null;
+            if (string.Equals(action, "labeled", StringComparison.OrdinalIgnoreCase) &&
+                root.TryGetProperty("label", out var lbl) &&
+                lbl.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("issue", out var issue) &&
+                issue.ValueKind == JsonValueKind.Object)
+            {
+                if (!issue.TryGetProperty("number", out var issueNumProp) || !issueNumProp.TryGetInt32(out var issueNumber))
+                {
+                    return Results.BadRequest(new { error = "Missing or invalid issue.number in webhook payload." });
+                }
+
+                var labelName = lbl.TryGetProperty("name", out var ln) ? ln.GetString() ?? string.Empty : string.Empty;
+                var sender = root.TryGetProperty("sender", out var s) &&
+                             s.ValueKind == JsonValueKind.Object &&
+                             s.TryGetProperty("login", out var sl)
+                    ? sl.GetString() ?? string.Empty
+                    : string.Empty;
+
+                if (labelName.Equals("ai-ready", StringComparison.OrdinalIgnoreCase) ||
+                    labelName.Equals("ai-fix", StringComparison.OrdinalIgnoreCase))
+                {
+                    var outcome = await orchestrator.TryDispatchImplementerAsync(
                         repository,
-                        IncidentSource.GitHubCi,
-                        "GitHubActions",
-                        wfName,
-                        "WorkflowFailure",
-                        $"Workflow '{wfName}' failed on branch '{headBranch}'.",
-                        TraceId: null,
-                        ExtraContext: htmlUrl),
-                    ct);
+                        issueNumber,
+                        labelName,
+                        sender,
+                        ct);
 
-                return Results.Ok(new { handled = "workflow_run", outcome });
+                    return Results.Ok(new { handled = "issues.labeled", outcome });
+                }
             }
+
+            return Results.Ok(new { handled = "issues_ignored" });
         }
 
-        return Results.Ok(new { handled = "workflow_run_ignored" });
-    }
-
-    if (string.Equals(eventType, "issues", StringComparison.OrdinalIgnoreCase))
-    {
-        var action = root.TryGetProperty("action", out var act) ? act.GetString() : null;
-        if (string.Equals(action, "labeled", StringComparison.OrdinalIgnoreCase) &&
-            root.TryGetProperty("label", out var lbl) &&
-            root.TryGetProperty("issue", out var issue))
+        if (string.Equals(eventType, "pull_request", StringComparison.OrdinalIgnoreCase))
         {
-            var labelName = lbl.TryGetProperty("name", out var ln) ? ln.GetString() ?? string.Empty : string.Empty;
-            var issueNumber = issue.GetProperty("number").GetInt32();
-            var sender = root.TryGetProperty("sender", out var s) && s.TryGetProperty("login", out var sl)
-                ? sl.GetString() ?? string.Empty
-                : string.Empty;
-
-            if (labelName.Equals("ai-ready", StringComparison.OrdinalIgnoreCase) ||
-                labelName.Equals("ai-fix", StringComparison.OrdinalIgnoreCase))
+            var action = root.TryGetProperty("action", out var act) ? act.GetString() : null;
+            if (string.Equals(action, "closed", StringComparison.OrdinalIgnoreCase) &&
+                root.TryGetProperty("pull_request", out var pr) &&
+                pr.ValueKind == JsonValueKind.Object &&
+                pr.TryGetProperty("merged", out var merged) &&
+                merged.ValueKind == JsonValueKind.True)
             {
-                var outcome = await orchestrator.TryDispatchImplementerAsync(
-                    repository,
-                    issueNumber,
-                    labelName,
-                    sender,
-                    ct);
+                if (!pr.TryGetProperty("number", out var prNumProp) || !prNumProp.TryGetInt32(out var prNumber))
+                {
+                    return Results.BadRequest(new { error = "Missing or invalid pull_request.number in webhook payload." });
+                }
 
-                return Results.Ok(new { handled = "issues.labeled", outcome });
+                await orchestrator.MarkPullRequestMergedAsync(repository, prNumber, ct);
+                return Results.Ok(new { handled = "pull_request.merged", prNumber });
             }
+
+            return Results.Ok(new { handled = "pull_request_ignored" });
         }
 
-        return Results.Ok(new { handled = "issues_ignored" });
+        return Results.Ok(new { handled = "ignored", eventType });
     }
-
-    if (string.Equals(eventType, "pull_request", StringComparison.OrdinalIgnoreCase))
-    {
-        var action = root.TryGetProperty("action", out var act) ? act.GetString() : null;
-        if (string.Equals(action, "closed", StringComparison.OrdinalIgnoreCase) &&
-            root.TryGetProperty("pull_request", out var pr) &&
-            pr.TryGetProperty("merged", out var merged) &&
-            merged.GetBoolean())
-        {
-            var prNumber = pr.GetProperty("number").GetInt32();
-            await orchestrator.MarkPullRequestMergedAsync(repository, prNumber, ct);
-            return Results.Ok(new { handled = "pull_request.merged", prNumber });
-        }
-
-        return Results.Ok(new { handled = "pull_request_ignored" });
-    }
-
-    return Results.Ok(new { handled = "ignored", eventType });
 });
 
 // 4. MCP Simulator Eval Report submission
