@@ -57,6 +57,7 @@ jobs:
         with:
           repository: ${{ inputs.target_repository }}
           token: ${{ secrets.TARGET_REPO_TOKEN }}
+          persist-credentials: false
           path: target
 
       - uses: actions/setup-dotnet@v4
@@ -79,13 +80,20 @@ jobs:
           LLM_REASONING_EFFORT: ${{ vars.LLM_REASONING_EFFORT }}
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_INGEST_TOKEN: ${{ secrets.CONTROL_PLANE_INGEST_TOKEN }}
+          INPUT_TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          INPUT_MAX_ITERATIONS: ${{ inputs.max_iterations }}
+          INPUT_TOKEN_BUDGET: ${{ inputs.token_budget }}
+          INPUT_VERIFY_CMD: ${{ inputs.verify_cmd }}
         run: |
           dotnet run --project harness/src/Implementer.Cli/Implementer.Cli.csproj -- \
-            --repo "${{ inputs.target_repository }}" \
-            --issue "${{ inputs.issue_number }}" \
-            --mode "${{ inputs.mode }}" \
-            --run-id "${{ inputs.run_id }}" \
+            --repo "$INPUT_TARGET_REPOSITORY" \
+            --issue "$INPUT_ISSUE_NUMBER" \
+            --mode "$INPUT_MODE" \
+            --run-id "$INPUT_RUN_ID" \
             --workspace "$(pwd)/target" \
-            --max-iterations "${{ inputs.max_iterations }}" \
-            --token-budget "${{ inputs.token_budget }}" \
-            --verify-cmd "${{ inputs.verify_cmd }}"
+            --max-iterations "$INPUT_MAX_ITERATIONS" \
+            --token-budget "$INPUT_TOKEN_BUDGET" \
+            --verify-cmd "$INPUT_VERIFY_CMD"

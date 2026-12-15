@@ -93,6 +93,7 @@ var app = builder.Build();
 
 ValidateProductionSecurityTokens(
     app.Services.GetRequiredService<IOptions<SentinelOptions>>().Value,
+    app.Services.GetRequiredService<IOptions<GitHubOptions>>().Value,
     app.Environment);
 
 await using (var scope = app.Services.CreateAsyncScope())
@@ -323,15 +324,22 @@ app.MapPost("/api/evals/reports", async (
         return Results.Unauthorized();
     }
 
-    var (report, uxIncident) = await sentinel.IngestEvalReportAsync(submission, ct);
-    return Results.Ok(new
+    try
     {
-        reportId = report.Id,
-        taskCompletionRate = report.TaskCompletionRate,
-        resourceFirstRate = report.ResourceFirstRate,
-        selfCorrectionRate = report.SelfCorrectionRate,
-        uxIncident,
-    });
+        var (report, uxIncident) = await sentinel.IngestEvalReportAsync(submission, ct);
+        return Results.Ok(new
+        {
+            reportId = report.Id,
+            taskCompletionRate = report.TaskCompletionRate,
+            resourceFirstRate = report.ResourceFirstRate,
+            selfCorrectionRate = report.SelfCorrectionRate,
+            uxIncident,
+        });
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
 });
 
 // 5. Implementer callback when finishing a run
@@ -356,11 +364,18 @@ app.MapPost("/api/runs/{runId:guid}/complete", async (
 
 // 6. Control Plane Dashboard API
 app.MapGet("/api/dashboard", async (
+    HttpRequest request,
     HarnessDbContext db,
     OrchestratorService orchestrator,
+    IOptions<SentinelOptions> sentinelOptions,
     IOptions<PolicyOptions> policyOptions,
     CancellationToken ct) =>
 {
+    if (!IsAuthorizedAdmin(request, sentinelOptions.Value.AdminToken, app.Environment))
+    {
+        return Results.Unauthorized();
+    }
+
     var state = await orchestrator.GetOrCreateStateAsync(ct);
     var now = DateTimeOffset.UtcNow;
     var startOfDay = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero);
@@ -557,7 +572,10 @@ static bool FixedTimeTokenEquals(string provided, string expected)
            CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes);
 }
 
-static void ValidateProductionSecurityTokens(SentinelOptions options, IHostEnvironment environment)
+static void ValidateProductionSecurityTokens(
+    SentinelOptions options,
+    GitHubOptions gitHubOptions,
+    IHostEnvironment environment)
 {
     if (!environment.IsProduction())
     {
@@ -568,12 +586,16 @@ static void ValidateProductionSecurityTokens(SentinelOptions options, IHostEnvir
         string.IsNullOrWhiteSpace(value) ||
         string.Equals(value.Trim(), "dev-sentinel-ingest-token", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(value.Trim(), "change-me-ingest-token", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(value.Trim(), "change-me-admin-token", StringComparison.OrdinalIgnoreCase);
+        string.Equals(value.Trim(), "change-me-admin-token", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(value.Trim(), "dev-github-webhook-secret", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(value.Trim(), "change-me-webhook-secret", StringComparison.OrdinalIgnoreCase);
 
-    if (IsInvalidProductionToken(options.IngestToken) || IsInvalidProductionToken(options.AdminToken))
+    if (IsInvalidProductionToken(options.IngestToken) ||
+        IsInvalidProductionToken(options.AdminToken) ||
+        IsInvalidProductionToken(gitHubOptions.WebhookSecret))
     {
         throw new InvalidOperationException(
-            "Production startup blocked: Sentinel:IngestToken and Sentinel:AdminToken must be explicitly configured with non-placeholder secrets.");
+            "Production startup blocked: Sentinel:IngestToken, Sentinel:AdminToken, and GitHub:WebhookSecret must be explicitly configured with non-placeholder secrets.");
     }
 }
 

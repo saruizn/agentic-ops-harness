@@ -437,7 +437,25 @@
   }
 
   async function refreshDashboard() {
-    const res = await fetch('/api/dashboard');
+    let res = await fetch('/api/dashboard', { headers: getAdminHeaders() });
+    if (res.status === 401) {
+      const entered = window.prompt('Admin token required to view dashboard:');
+      if (!entered) {
+        showToast('Unauthorized — valid admin token required.');
+        return;
+      }
+      sessionStorage.setItem('harness_admin_token', entered.trim());
+      res = await fetch('/api/dashboard', { headers: getAdminHeaders() });
+      if (res.status === 401) {
+        sessionStorage.removeItem('harness_admin_token');
+        showToast('Unauthorized — valid admin token required.');
+        return;
+      }
+    }
+    if (!res.ok) {
+      showToast('Failed to load dashboard data.');
+      return;
+    }
     snapshot = await res.json();
     populateProjects();
     render();
@@ -467,6 +485,12 @@
     }
     if (!res.ok) {
       showToast('Could not start automated fix.');
+      return;
+    }
+    const outcome = await res.json().catch(() => null);
+    if (outcome?.decision && outcome.decision.isAllowed === false) {
+      showToast(`Fix blocked: ${outcome.decision.reason || outcome.decision.code || 'policy denied'}`);
+      await refreshDashboard();
       return;
     }
     showToast('Fix started — a Pull Request will be opened for your review');

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -64,7 +63,15 @@ public sealed partial class SentinelService(
     IOptions<PolicyOptions> policyOptions,
     IOptions<LlmProviderOptions> llmOptions)
 {
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> SignatureLocks = new(StringComparer.Ordinal);
+    private static readonly SemaphoreSlim[] SignatureLockStripes = Enumerable.Range(0, 64)
+        .Select(_ => new SemaphoreSlim(1, 1))
+        .ToArray();
+
+    private static SemaphoreSlim GetSignatureGate(string signature)
+    {
+        var idx = (uint)StringComparer.Ordinal.GetHashCode(signature) % (uint)SignatureLockStripes.Length;
+        return SignatureLockStripes[idx];
+    }
 
     [GeneratedRegex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", RegexOptions.Compiled)]
     private static partial Regex RepositorySlugRegex();
@@ -91,7 +98,7 @@ public sealed partial class SentinelService(
                 GitHubIssueNumber: null);
         }
 
-        var gate = SignatureLocks.GetOrAdd(signature, static _ => new SemaphoreSlim(1, 1));
+        var gate = GetSignatureGate(signature);
         await gate.WaitAsync(cancellationToken);
         try
         {
@@ -102,7 +109,11 @@ public sealed partial class SentinelService(
                 .OrderByDescending(i => i.LastSeenAtUtc)
                 .FirstOrDefaultAsync(i => i.Signature == signature, cancellationToken);
 
-            if (!PolicyGateEvaluator.ShouldOpenNewGitHubIssue(existing, now))
+            var needsIssueCreation = existing is not null &&
+                                     existing.Status == IncidentStatus.Open &&
+                                     !existing.GitHubIssueNumber.HasValue;
+
+            if (!PolicyGateEvaluator.ShouldOpenNewGitHubIssue(existing, now) && !needsIssueCreation)
             {
                 existing!.RecordOccurrence(input.TraceId, now, cooldown);
                 await dbContext.SaveChangesAsync(cancellationToken);
@@ -115,7 +126,39 @@ public sealed partial class SentinelService(
             }
 
             var triageHypothesis = await RunLightweightTriageAsync(input, cancellationToken);
-            var title = $"[SENTINEL] {input.ServiceName} | {input.RequestName} ({input.ExceptionType})";
+            var rawTitle = $"[SENTINEL] {input.ServiceName} | {input.RequestName} ({input.ExceptionType})";
+            var title = rawTitle.Length > 240 ? rawTitle[..240] : rawTitle;
+            var issueLabels = input.Source == IncidentSource.McpSimulator
+                ? McpUxIssueLabels
+                : StandardIssueLabels;
+            var issueBody = BuildIssueBody(input, signature, triageHypothesis);
+
+            if (needsIssueCreation)
+            {
+                existing!.RecordOccurrence(input.TraceId, now, cooldown);
+                var retriedIssueNumber = await gitHubGateway.CreateIssueAsync(
+                    existing.Repository,
+                    title,
+                    issueBody,
+                    issueLabels,
+                    cancellationToken);
+                existing.AttachGitHubIssue(retriedIssueNumber);
+                await dbContext.SaveChangesAsync(cancellationToken);
+                return new IncidentIngestOutcome(
+                    existing.Id,
+                    signature,
+                    IsNewIncident: false,
+                    existing.OccurrenceCount,
+                    existing.GitHubIssueNumber);
+            }
+
+            var issueNumber = await gitHubGateway.CreateIssueAsync(
+                input.Repository.Trim(),
+                title,
+                issueBody,
+                issueLabels,
+                cancellationToken);
+
             var incident = new Incident(
                 input.Repository.Trim(),
                 signature,
@@ -128,23 +171,9 @@ public sealed partial class SentinelService(
                 input.TraceId,
                 now,
                 cooldown);
+            incident.AttachGitHubIssue(issueNumber);
 
             dbContext.Incidents.Add(incident);
-            await dbContext.SaveChangesAsync(cancellationToken);
-
-            var issueLabels = input.Source == IncidentSource.McpSimulator
-                ? McpUxIssueLabels
-                : StandardIssueLabels;
-
-            var issueBody = BuildIssueBody(input, signature, triageHypothesis);
-            var issueNumber = await gitHubGateway.CreateIssueAsync(
-                incident.Repository,
-                title,
-                issueBody,
-                issueLabels,
-                cancellationToken);
-
-            incident.AttachGitHubIssue(issueNumber);
             await dbContext.SaveChangesAsync(cancellationToken);
 
             return new IncidentIngestOutcome(
@@ -215,10 +244,16 @@ public sealed partial class SentinelService(
 
                 foreach (var span in spans.EnumerateArray())
                 {
+                    if (span.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
                     // OTLP status.code == 2 (STATUS_CODE_ERROR)
                     var isError = span.TryGetProperty("status", out var status) &&
+                                  status.ValueKind == JsonValueKind.Object &&
                                   status.TryGetProperty("code", out var codeProp) &&
-                                  ((codeProp.ValueKind == JsonValueKind.Number && codeProp.GetInt32() == 2) ||
+                                  ((codeProp.ValueKind == JsonValueKind.Number && codeProp.TryGetInt32(out var codeNum) && codeNum == 2) ||
                                    (codeProp.ValueKind == JsonValueKind.String && string.Equals(codeProp.GetString(), "STATUS_CODE_ERROR", StringComparison.OrdinalIgnoreCase)));
 
                     if (!isError)
@@ -235,10 +270,10 @@ public sealed partial class SentinelService(
                     }
 
                     var requestName = ExtractSpanAttribute(span, "request.name")
-                        ?? (span.TryGetProperty("name", out var nameProp) ? nameProp.GetString() : null)
+                        ?? (span.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String ? nameProp.GetString() : null)
                         ?? "unknown-operation";
-                    var traceId = span.TryGetProperty("traceId", out var tid) ? tid.GetString() : null;
-                    var statusMsg = status.TryGetProperty("message", out var msgProp) ? msgProp.GetString() : "Unhandled span error";
+                    var traceId = span.TryGetProperty("traceId", out var tid) && tid.ValueKind == JsonValueKind.String ? tid.GetString() : null;
+                    var statusMsg = status.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String ? msgProp.GetString() : "Unhandled span error";
 
                     var outcome = await IngestIncidentAsync(
                         new IncidentIngestInput(
@@ -265,13 +300,20 @@ public sealed partial class SentinelService(
         CancellationToken cancellationToken = default)
     {
         var outcomes = new List<IncidentIngestOutcome>();
-        if (!otlpRoot.TryGetProperty("resourceLogs", out var resourceLogs) || resourceLogs.ValueKind != JsonValueKind.Array)
+        if (otlpRoot.ValueKind != JsonValueKind.Object ||
+            !otlpRoot.TryGetProperty("resourceLogs", out var resourceLogs) ||
+            resourceLogs.ValueKind != JsonValueKind.Array)
         {
             return outcomes;
         }
 
         foreach (var resourceLog in resourceLogs.EnumerateArray())
         {
+            if (resourceLog.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
             var serviceName = ExtractResourceAttribute(resourceLog, "service.name") ?? "unknown-service";
             var repo = ExtractResourceAttribute(resourceLog, "vcs.repository") ?? defaultRepo;
 
@@ -282,28 +324,40 @@ public sealed partial class SentinelService(
 
             foreach (var scopeLog in scopeLogs.EnumerateArray())
             {
-                if (!scopeLog.TryGetProperty("logRecords", out var logRecords) || logRecords.ValueKind != JsonValueKind.Array)
+                if (scopeLog.ValueKind != JsonValueKind.Object ||
+                    !scopeLog.TryGetProperty("logRecords", out var logRecords) ||
+                    logRecords.ValueKind != JsonValueKind.Array)
                 {
                     continue;
                 }
 
                 foreach (var record in logRecords.EnumerateArray())
                 {
+                    if (record.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
                     // OTLP severityNumber >= 17 (ERROR / FATAL)
-                    var severity = record.TryGetProperty("severityNumber", out var sev) && sev.ValueKind == JsonValueKind.Number
-                        ? sev.GetInt32()
+                    var severity = record.TryGetProperty("severityNumber", out var sev) &&
+                                   sev.ValueKind == JsonValueKind.Number &&
+                                   sev.TryGetInt32(out var sevNum)
+                        ? sevNum
                         : 0;
                     if (severity < 17)
                     {
                         continue;
                     }
 
-                    var bodyText = record.TryGetProperty("body", out var body) && body.TryGetProperty("stringValue", out var sv)
+                    var bodyText = record.TryGetProperty("body", out var body) &&
+                                   body.ValueKind == JsonValueKind.Object &&
+                                   body.TryGetProperty("stringValue", out var sv) &&
+                                   sv.ValueKind == JsonValueKind.String
                         ? sv.GetString() ?? "Unhandled error log"
                         : "Unhandled error log";
                     var exceptionType = ExtractSpanAttribute(record, "exception.type") ?? "ErrorLogRecord";
                     var requestName = ExtractSpanAttribute(record, "request.name") ?? "log-event";
-                    var traceId = record.TryGetProperty("traceId", out var tid) ? tid.GetString() : null;
+                    var traceId = record.TryGetProperty("traceId", out var tid) && tid.ValueKind == JsonValueKind.String ? tid.GetString() : null;
 
                     var outcome = await IngestIncidentAsync(
                         new IncidentIngestInput(
@@ -330,8 +384,13 @@ public sealed partial class SentinelService(
     {
         ArgumentNullException.ThrowIfNull(submission);
 
+        if (!IsAllowedRepository(submission.Repository, policyOptions.Value))
+        {
+            throw new InvalidOperationException($"Repositorio no permitido para reportes de evaluación: '{submission.Repository}'.");
+        }
+
         var now = DateTimeOffset.UtcNow;
-        var scenarios = submission.Scenarios.ToList();
+        var scenarios = (submission.Scenarios ?? []).ToList();
         var total = scenarios.Count;
         var passed = scenarios.Count(s => s.Passed);
         var resourceFirstRate = total == 0 ? 1d : (double)scenarios.Count(s => s.ReadResourceBeforeWrite) / total;
@@ -449,7 +508,9 @@ public sealed partial class SentinelService(
 
     private static string? ExtractResourceAttribute(JsonElement resourceSpan, string key)
     {
-        if (!resourceSpan.TryGetProperty("resource", out var resource) ||
+        if (resourceSpan.ValueKind != JsonValueKind.Object ||
+            !resourceSpan.TryGetProperty("resource", out var resource) ||
+            resource.ValueKind != JsonValueKind.Object ||
             !resource.TryGetProperty("attributes", out var attrs) ||
             attrs.ValueKind != JsonValueKind.Array)
         {
@@ -461,7 +522,9 @@ public sealed partial class SentinelService(
 
     private static string? ExtractSpanAttribute(JsonElement span, string key)
     {
-        if (!span.TryGetProperty("attributes", out var attrs) || attrs.ValueKind != JsonValueKind.Array)
+        if (span.ValueKind != JsonValueKind.Object ||
+            !span.TryGetProperty("attributes", out var attrs) ||
+            attrs.ValueKind != JsonValueKind.Array)
         {
             return null;
         }
@@ -473,11 +536,18 @@ public sealed partial class SentinelService(
     {
         foreach (var attr in attributesArray.EnumerateArray())
         {
-            if (attr.TryGetProperty("key", out var k) &&
-                string.Equals(k.GetString(), key, StringComparison.OrdinalIgnoreCase) &&
-                attr.TryGetProperty("value", out var v))
+            if (attr.ValueKind != JsonValueKind.Object)
             {
-                if (v.TryGetProperty("stringValue", out var sv))
+                continue;
+            }
+
+            if (attr.TryGetProperty("key", out var k) &&
+                k.ValueKind == JsonValueKind.String &&
+                string.Equals(k.GetString(), key, StringComparison.OrdinalIgnoreCase) &&
+                attr.TryGetProperty("value", out var v) &&
+                v.ValueKind == JsonValueKind.Object)
+            {
+                if (v.TryGetProperty("stringValue", out var sv) && sv.ValueKind == JsonValueKind.String)
                 {
                     return sv.GetString();
                 }

@@ -129,6 +129,7 @@ public sealed class ImplementerRunner(
         };
 
         string finalAgentSummary = string.Empty;
+        var completedNormally = false;
 
         try
         {
@@ -143,6 +144,7 @@ public sealed class ImplementerRunner(
                 if (calls.Count == 0)
                 {
                     finalAgentSummary = assistantMsg.Text ?? "Ejecución completada por el agente.";
+                    completedNormally = true;
                     break;
                 }
 
@@ -172,6 +174,18 @@ public sealed class ImplementerRunner(
         }
 
         var changedFiles = CollectChangedFiles(workspaceFullPath, modifiedFiles);
+
+        if (!completedNormally)
+        {
+            return await EscalateToHumanAsync(
+                options,
+                tracker,
+                iterationsUsed,
+                $"El agente alcanzó el máximo de {options.MaxIterations} iteraciones sin finalizar la tarea.",
+                changedFiles,
+                cancellationToken);
+        }
+
         var pathPolicy = PolicyGateEvaluator.EvaluateChangedFiles(policyOptions, changedFiles);
         if (!pathPolicy.IsAllowed)
         {
@@ -198,7 +212,7 @@ public sealed class ImplementerRunner(
 
         if (!lastVerificationPassed && !string.IsNullOrWhiteSpace(options.VerifyCommand))
         {
-            var (exitCode, verifyOut) = RunShellCommandRaw(workspaceFullPath, options.VerifyCommand);
+            var (exitCode, verifyOut, _) = RunShellCommandRaw(workspaceFullPath, options.VerifyCommand, scrubSecrets: true, cancellationToken: cancellationToken);
             lastVerificationPassed = exitCode == 0;
             lastVerificationOutput = verifyOut;
         }
@@ -223,17 +237,22 @@ public sealed class ImplementerRunner(
                 CultureInfo.InvariantCulture,
                 $"feat(ai): resolve issue #{options.IssueNumber} ({options.Mode})");
 
-            var gitSteps = new (string Label, string Command)[]
+            var gitSteps = new (string Label, string Command, bool NeedsGitHubPushAuth)[]
             {
-                ("git checkout", $"git checkout -B {branchName}"),
-                ("git add", "git add -A"),
-                ("git commit", $"git commit -m \"{commitMsg}\""),
-                ("git push", $"git push -u origin {branchName}"),
+                ("git checkout", $"git checkout -B {branchName}", false),
+                ("git add", "git add -A", false),
+                ("git commit", $"git commit -m \"{commitMsg}\"", false),
+                ("git push", $"git push -u origin {branchName}", true),
             };
 
-            foreach (var (label, cmd) in gitSteps)
+            foreach (var (label, cmd, needsPushAuth) in gitSteps)
             {
-                var (gitExit, gitOutput) = RunShellCommandRaw(workspaceFullPath, cmd);
+                var (gitExit, gitOutput, _) = RunShellCommandRaw(
+                    workspaceFullPath,
+                    cmd,
+                    scrubSecrets: !needsPushAuth,
+                    injectGitHubPushAuth: needsPushAuth,
+                    cancellationToken: cancellationToken);
                 if (gitExit != 0)
                 {
                     return await EscalateToHumanAsync(
@@ -300,12 +319,18 @@ public sealed class ImplementerRunner(
             {
                 var rel = GetArg(call, "relativePath");
                 var content = GetArg(call, "content");
-                return WriteWorkspaceFile(workspaceRoot, rel, content, modifiedFiles);
+                var writeResult = WriteWorkspaceFile(workspaceRoot, rel, content, modifiedFiles);
+                if (writeResult.StartsWith("OK:", StringComparison.Ordinal))
+                {
+                    lastVerificationPassed = false;
+                }
+
+                return writeResult;
             }
 
             if (string.Equals(call.Name, "run_verification", StringComparison.OrdinalIgnoreCase))
             {
-                var (exitCode, output) = RunShellCommandRaw(workspaceRoot, verifyCommand);
+                var (exitCode, output, _) = RunShellCommandRaw(workspaceRoot, verifyCommand, scrubSecrets: true);
                 lastVerificationPassed = exitCode == 0;
                 lastVerificationOutput = output;
                 return $"EXIT_CODE={exitCode}\n{Truncate(output, 4000)}";
@@ -356,7 +381,8 @@ public sealed class ImplementerRunner(
     {
         var normalizedInput = relativePath.Replace('\\', '/').Trim().TrimStart('/');
         var fullPath = ResolveSafePath(workspaceRoot, normalizedInput);
-        var canonicalRelative = Path.GetRelativePath(workspaceRoot, fullPath).Replace('\\', '/');
+        var canonicalRoot = ResolveCanonicalPath(workspaceRoot);
+        var canonicalRelative = Path.GetRelativePath(canonicalRoot, fullPath).Replace('\\', '/');
         if (canonicalRelative is "." or "" || canonicalRelative.StartsWith("../", StringComparison.Ordinal))
         {
             return $"[POLICY_DENIED:INVALID_PATH] Ruta inválida o fuera del workspace: '{relativePath}'.";
@@ -381,8 +407,9 @@ public sealed class ImplementerRunner(
 
     private static string ListWorkspaceFiles(string workspaceRoot, string relativePath)
     {
+        var canonicalRoot = ResolveCanonicalPath(workspaceRoot);
         var target = string.IsNullOrWhiteSpace(relativePath) || relativePath == "."
-            ? workspaceRoot
+            ? canonicalRoot
             : ResolveSafePath(workspaceRoot, relativePath);
 
         if (!Directory.Exists(target))
@@ -390,21 +417,71 @@ public sealed class ImplementerRunner(
             return $"[NOT_FOUND] Directorio no existe: '{relativePath}'.";
         }
 
-        var entries = Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories)
-            .Select(f => Path.GetRelativePath(workspaceRoot, f).Replace('\\', '/'))
-            .Where(p => !p.StartsWith(".git/", StringComparison.OrdinalIgnoreCase) &&
-                        !p.Contains("/bin/", StringComparison.OrdinalIgnoreCase) &&
-                        !p.Contains("/obj/", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
-            .Take(200)
-            .ToList();
+        var entries = new List<string>();
+        var queue = new Queue<string>();
+        queue.Enqueue(target);
 
-        return string.Join('\n', entries);
+        while (queue.Count > 0 && entries.Count < 200)
+        {
+            var currentDir = queue.Dequeue();
+            foreach (var subDir in Directory.EnumerateDirectories(currentDir))
+            {
+                var dirInfo = new DirectoryInfo(subDir);
+                if (dirInfo.LinkTarget is not null)
+                {
+                    continue;
+                }
+
+                var relDir = Path.GetRelativePath(canonicalRoot, subDir).Replace('\\', '/');
+                if (IsIgnoredDirectory(relDir))
+                {
+                    continue;
+                }
+
+                queue.Enqueue(subDir);
+            }
+
+            foreach (var file in Directory.EnumerateFiles(currentDir))
+            {
+                var fileInfo = new FileInfo(file);
+                if (fileInfo.LinkTarget is not null)
+                {
+                    continue;
+                }
+
+                var relFile = Path.GetRelativePath(canonicalRoot, file).Replace('\\', '/');
+                if (!IsIgnoredDirectory(relFile))
+                {
+                    entries.Add(relFile);
+                }
+            }
+        }
+
+        entries.Sort(StringComparer.OrdinalIgnoreCase);
+        return string.Join('\n', entries.Take(200));
     }
+
+    private static bool IsIgnoredDirectory(string relativePath) =>
+        relativePath.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+        relativePath.StartsWith(".git/", StringComparison.OrdinalIgnoreCase) ||
+        relativePath.Contains("/bin/", StringComparison.OrdinalIgnoreCase) ||
+        relativePath.EndsWith("/bin", StringComparison.OrdinalIgnoreCase) ||
+        relativePath.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
+        relativePath.Contains("/obj/", StringComparison.OrdinalIgnoreCase) ||
+        relativePath.EndsWith("/obj", StringComparison.OrdinalIgnoreCase) ||
+        relativePath.Equals("obj", StringComparison.OrdinalIgnoreCase);
 
     private static string ReadWorkspaceFile(string workspaceRoot, string relativePath)
     {
         var fullPath = ResolveSafePath(workspaceRoot, relativePath);
+        var canonicalRoot = ResolveCanonicalPath(workspaceRoot);
+        var canonicalRelative = Path.GetRelativePath(canonicalRoot, fullPath).Replace('\\', '/');
+        if (canonicalRelative.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+            canonicalRelative.StartsWith(".git/", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"[POLICY_DENIED:PROTECTED_PATH] Lectura bloqueada en metadatos de git: '{relativePath}'.";
+        }
+
         if (!File.Exists(fullPath))
         {
             return $"[NOT_FOUND] Archivo no existe: '{relativePath}'.";
@@ -415,18 +492,103 @@ public sealed class ImplementerRunner(
 
     private static string ResolveSafePath(string workspaceRoot, string relativePath)
     {
-        var combined = Path.GetFullPath(Path.Combine(workspaceRoot, relativePath));
-        var rootWithSep = workspaceRoot.EndsWith(Path.DirectorySeparatorChar)
-            ? workspaceRoot
-            : workspaceRoot + Path.DirectorySeparatorChar;
+        var canonicalRoot = ResolveCanonicalPath(workspaceRoot);
+        var combined = Path.GetFullPath(Path.Combine(canonicalRoot, relativePath));
+        EnsureInsideRoot(canonicalRoot, combined, relativePath);
 
-        if (!combined.StartsWith(rootWithSep, StringComparison.Ordinal) &&
-            !string.Equals(combined, workspaceRoot, StringComparison.Ordinal))
+        // Resolve any existing symlink target along the path so symlinks cannot escape workspaceRoot or bypass protected paths.
+        var resolvedTarget = ResolveCanonicalPath(combined);
+        EnsureInsideRoot(canonicalRoot, resolvedTarget, relativePath);
+
+        return resolvedTarget;
+    }
+
+    private static void EnsureInsideRoot(string canonicalRoot, string candidatePath, string originalRelativePath)
+    {
+        var rootWithSep = canonicalRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? canonicalRoot
+            : canonicalRoot + Path.DirectorySeparatorChar;
+
+        if (!candidatePath.StartsWith(rootWithSep, StringComparison.Ordinal) &&
+            !string.Equals(candidatePath, canonicalRoot, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException($"Path traversal bloqueado fuera del workspace: '{relativePath}'.");
+            throw new InvalidOperationException($"Path traversal bloqueado fuera del workspace: '{originalRelativePath}'.");
+        }
+    }
+
+    private static string ResolveCanonicalPath(string fullPath)
+    {
+        var normalized = Path.GetFullPath(fullPath);
+
+        // Walk up to the deepest existing ancestor, resolving any symlink target there, then re-append remaining segments.
+        var trailingSegments = new Stack<string>();
+        var current = normalized;
+        while (!string.IsNullOrEmpty(current) && !File.Exists(current) && !Directory.Exists(current))
+        {
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            trailingSegments.Push(Path.GetFileName(current));
+            current = parent;
         }
 
-        return combined;
+        string resolvedBase = current;
+        if (File.Exists(current))
+        {
+            var resolved = new FileInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+            if (resolved is not null)
+            {
+                resolvedBase = resolved.FullName;
+            }
+        }
+        else if (Directory.Exists(current))
+        {
+            var resolved = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+            if (resolved is not null)
+            {
+                resolvedBase = resolved.FullName;
+            }
+        }
+
+        // Also check parent directories of resolvedBase for intermediate directory symlinks
+        var parts = new Stack<string>();
+        var probe = Path.GetFullPath(resolvedBase);
+        while (true)
+        {
+            if (Directory.Exists(probe))
+            {
+                var link = new DirectoryInfo(probe).ResolveLinkTarget(returnFinalTarget: true);
+                if (link is not null)
+                {
+                    probe = link.FullName;
+                }
+            }
+
+            var parent = Path.GetDirectoryName(probe);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, probe, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            parts.Push(Path.GetFileName(probe));
+            probe = parent;
+        }
+
+        var rebuilt = probe;
+        while (parts.Count > 0)
+        {
+            rebuilt = Path.Combine(rebuilt, parts.Pop());
+        }
+
+        while (trailingSegments.Count > 0)
+        {
+            rebuilt = Path.Combine(rebuilt, trailingSegments.Pop());
+        }
+
+        return Path.GetFullPath(rebuilt);
     }
 
     private static List<string> CollectChangedFiles(string workspaceRoot, HashSet<string> trackedWrites)
@@ -434,14 +596,37 @@ public sealed class ImplementerRunner(
         var set = new HashSet<string>(trackedWrites, StringComparer.OrdinalIgnoreCase);
         if (Directory.Exists(Path.Combine(workspaceRoot, ".git")))
         {
-            var (exit, output) = RunShellCommandRaw(workspaceRoot, "git status --porcelain");
+            var (exit, _, stdoutOnly) = RunShellCommandRaw(workspaceRoot, "git status --porcelain -uall", scrubSecrets: true);
             if (exit == 0)
             {
-                foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                foreach (var rawLine in stdoutOnly.Split('\n', StringSplitOptions.RemoveEmptyEntries))
                 {
-                    if (line.Length > 3)
+                    var line = rawLine.TrimEnd('\r');
+                    if (line.Length <= 3)
                     {
-                        var file = line[3..].Trim().Trim('"');
+                        continue;
+                    }
+
+                    var payload = line[3..].Trim();
+                    // Handle renames/copies ("old -> new") so both source and destination are checked by policy.
+                    var renameIdx = payload.IndexOf(" -> ", StringComparison.Ordinal);
+                    if (renameIdx >= 0)
+                    {
+                        var from = payload[..renameIdx].Trim().Trim('"');
+                        var to = payload[(renameIdx + 4)..].Trim().Trim('"');
+                        if (!string.IsNullOrWhiteSpace(from))
+                        {
+                            set.Add(from.Replace('\\', '/'));
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(to))
+                        {
+                            set.Add(to.Replace('\\', '/'));
+                        }
+                    }
+                    else
+                    {
+                        var file = payload.Trim('"');
                         if (!string.IsNullOrWhiteSpace(file))
                         {
                             set.Add(file.Replace('\\', '/'));
@@ -456,15 +641,33 @@ public sealed class ImplementerRunner(
 
     private static string RunShellCommand(string workspaceRoot, string command)
     {
-        var (exit, output) = RunShellCommandRaw(workspaceRoot, command);
+        var (exit, output, _) = RunShellCommandRaw(workspaceRoot, command, scrubSecrets: true);
         return $"EXIT_CODE={exit}\n{Truncate(output, 4000)}";
     }
 
-    private static (int ExitCode, string Output) RunShellCommandRaw(string workspaceRoot, string command)
+    private static readonly string[] SecretEnvironmentVariables =
+    [
+        "GITHUB_TOKEN",
+        "TARGET_REPO_TOKEN",
+        "LLM_API_KEY",
+        "CONTROL_PLANE_INGEST_TOKEN",
+        "VERTEX_ACCESS_TOKEN",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+    ];
+
+    private const int MaxStreamCaptureChars = 256 * 1024;
+
+    private static (int ExitCode, string CombinedOutput, string StdoutOnly) RunShellCommandRaw(
+        string workspaceRoot,
+        string command,
+        bool scrubSecrets = false,
+        bool injectGitHubPushAuth = false,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(command))
         {
-            return (0, "No verification command configured.");
+            return (0, "No verification command configured.", string.Empty);
         }
 
         var isWindows = OperatingSystem.IsWindows();
@@ -480,22 +683,55 @@ public sealed class ImplementerRunner(
         psi.ArgumentList.Add(isWindows ? "/c" : "-lc");
         psi.ArgumentList.Add(command);
 
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("No se pudo iniciar el proceso de verificación.");
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-        var stderrTask = proc.StandardError.ReadToEndAsync();
+        if (scrubSecrets)
+        {
+            foreach (var secretVar in SecretEnvironmentVariables)
+            {
+                psi.Environment.Remove(secretVar);
+            }
+        }
 
-        if (!proc.WaitForExit((int)TimeSpan.FromMinutes(5).TotalMilliseconds))
+        if (injectGitHubPushAuth)
+        {
+            var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                var basic = Convert.ToBase64String(Encoding.ASCII.GetBytes($"x-access-token:{token}"));
+                psi.Environment["GIT_CONFIG_COUNT"] = "1";
+                psi.Environment["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader";
+                psi.Environment["GIT_CONFIG_VALUE_0"] = $"AUTHORIZATION: basic {basic}";
+            }
+        }
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("No se pudo iniciar el proceso de verificación.");
+        var stdoutTask = ReadBoundedAsync(proc.StandardOutput, MaxStreamCaptureChars);
+        var stderrTask = ReadBoundedAsync(proc.StandardError, MaxStreamCaptureChars);
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromMinutes(5));
+
+        try
+        {
+            proc.WaitForExitAsync(timeoutCts.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
         {
             try
             {
                 proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(5000);
             }
             catch (InvalidOperationException)
             {
                 // Process already exited.
             }
 
-            return (-1, $"Command timed out after 5 minutes: '{command}'.");
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            return (-1, $"Command timed out after 5 minutes: '{command}'.", string.Empty);
         }
 
         var outputs = Task.WhenAll(stdoutTask, stderrTask).GetAwaiter().GetResult();
@@ -503,7 +739,44 @@ public sealed class ImplementerRunner(
         var stderr = outputs[1];
 
         var combined = string.IsNullOrWhiteSpace(stderr) ? stdout : $"{stdout}\n{stderr}";
-        return (proc.ExitCode, combined);
+        return (proc.ExitCode, combined, stdout);
+    }
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars)
+    {
+        var sb = new StringBuilder();
+        var buffer = new char[4096];
+        var truncated = false;
+
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer, 0, buffer.Length);
+            if (read == 0)
+            {
+                break;
+            }
+
+            if (sb.Length < maxChars)
+            {
+                var toAppend = Math.Min(read, maxChars - sb.Length);
+                sb.Append(buffer, 0, toAppend);
+                if (toAppend < read)
+                {
+                    truncated = true;
+                }
+            }
+            else
+            {
+                truncated = true;
+            }
+        }
+
+        if (truncated)
+        {
+            sb.Append("\n...[output truncated]");
+        }
+
+        return sb.ToString();
     }
 
     private static string GetArg(FunctionCallContent call, string name) =>
