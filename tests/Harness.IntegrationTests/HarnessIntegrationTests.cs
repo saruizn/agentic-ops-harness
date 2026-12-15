@@ -140,7 +140,12 @@ public sealed class ControlPlaneIntegrationTests(ControlPlaneWebFactory factory)
         var html = await ui.Content.ReadAsStringAsync();
         html.ShouldContain("Agentic Ops Harness");
 
-        var dash = await client.GetAsync(new Uri("/api/dashboard", UriKind.Relative));
+        var unauthDash = await client.GetAsync(new Uri("/api/dashboard", UriKind.Relative));
+        unauthDash.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var dashReq = new HttpRequestMessage(HttpMethod.Get, "/api/dashboard");
+        dashReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ControlPlaneWebFactory.TestAdminToken);
+        using var dash = await client.SendAsync(dashReq);
         dash.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 

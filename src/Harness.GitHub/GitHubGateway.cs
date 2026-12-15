@@ -246,7 +246,13 @@ public sealed partial class RestGitHubGateway(
             HttpMethod.Get,
             $"/repos/{validRepo}/issues/{issueNumber}",
             payload: null,
-            cancellationToken);
+            cancellationToken,
+            allowNotFound: true);
+
+        if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
 
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cancellationToken));
         var root = doc.RootElement;
@@ -327,7 +333,8 @@ public sealed partial class RestGitHubGateway(
         HttpMethod method,
         string relativePath,
         object? payload,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowNotFound = false)
     {
         var uri = new Uri($"{options.Value.ApiBaseUrl.TrimEnd('/')}{relativePath}");
         using var req = new HttpRequestMessage(method, uri);
@@ -341,7 +348,24 @@ public sealed partial class RestGitHubGateway(
         }
 
         var resp = await httpClient.SendAsync(req, cancellationToken);
-        resp.EnsureSuccessStatusCode();
+        if (allowNotFound && resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return resp;
+        }
+
+        if (!resp.IsSuccessStatusCode)
+        {
+            var statusCode = resp.StatusCode;
+            var errorBody = await resp.Content.ReadAsStringAsync(cancellationToken);
+            if (errorBody.Length > 500)
+            {
+                errorBody = errorBody[..500];
+            }
+
+            resp.Dispose();
+            throw new HttpRequestException($"GitHub API {(int)statusCode} ({statusCode}) for {method} {relativePath}: {errorBody}", null, statusCode);
+        }
+
         return resp;
     }
 

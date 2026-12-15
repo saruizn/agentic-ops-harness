@@ -76,7 +76,25 @@ var runOptions = new ImplementerRunOptions(
     baseBranch,
     dryRun);
 
-var result = await runner.ExecuteAsync(runOptions);
+ImplementerRunResult result;
+try
+{
+    result = await runner.ExecuteAsync(runOptions);
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine($"Implementer falló con excepción no controlada: {ex}");
+    result = new ImplementerRunResult(
+        AgentRunStatus.NeedsHuman,
+        null,
+        null,
+        0,
+        0,
+        0,
+        $"Error inesperado en Implementer.Cli ({ex.GetType().Name}): {ex.Message}",
+        []);
+}
+
 Console.WriteLine($"Implementer finalizado -> Status={result.FinalStatus}, PR={result.PullRequestNumber?.ToString(CultureInfo.InvariantCulture) ?? "N/A"}, Tokens={result.PromptTokens}/{result.CompletionTokens}");
 Console.WriteLine(result.DiagnosticSummary);
 
@@ -103,8 +121,15 @@ if (!string.IsNullOrWhiteSpace(controlPlaneUrl))
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ingestToken);
     }
 
-    using var resp = await sharedHttp.SendAsync(req);
-    Console.WriteLine($"Callback enviado a ControlPlane ({callbackUri}): HTTP {(int)resp.StatusCode}");
+    try
+    {
+        using var resp = await sharedHttp.SendAsync(req);
+        Console.WriteLine($"Callback enviado a ControlPlane ({callbackUri}): HTTP {(int)resp.StatusCode}");
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"No se pudo enviar callback a ControlPlane ({callbackUri}): {ex.Message}");
+    }
 }
 
 return result.FinalStatus == AgentRunStatus.WaitingHumanReview ? 0 : 1;

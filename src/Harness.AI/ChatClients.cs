@@ -225,38 +225,64 @@ public sealed class OpenAiCompatibleChatClient(
 
         using var doc = JsonDocument.Parse(raw);
         var root = doc.RootElement;
-        var choice = root.GetProperty("choices")[0].GetProperty("message");
         var contents = new List<AIContent>();
 
-        if (choice.TryGetProperty("content", out var contentProp) && contentProp.ValueKind == JsonValueKind.String)
+        if (root.TryGetProperty("choices", out var choicesProp) &&
+            choicesProp.ValueKind == JsonValueKind.Array &&
+            choicesProp.GetArrayLength() > 0 &&
+            choicesProp[0].TryGetProperty("message", out var choice) &&
+            choice.ValueKind == JsonValueKind.Object)
         {
-            var text = contentProp.GetString();
-            if (!string.IsNullOrEmpty(text))
+            if (choice.TryGetProperty("content", out var contentProp) && contentProp.ValueKind == JsonValueKind.String)
             {
-                contents.Add(new TextContent(text));
-            }
-        }
-
-        if (choice.TryGetProperty("tool_calls", out var callsProp) && callsProp.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var call in callsProp.EnumerateArray())
-            {
-                var callId = call.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
-                var fn = call.GetProperty("function");
-                var fnName = fn.GetProperty("name").GetString() ?? string.Empty;
-                var argsRaw = fn.GetProperty("arguments").GetString() ?? "{}";
-                var argsDict = JsonSerializer.Deserialize<Dictionary<string, object?>>(argsRaw, JsonOptions)
-                    ?? new Dictionary<string, object?>();
-                var functionCall = new FunctionCallContent(callId, fnName, argsDict);
-                if (call.TryGetProperty("extra_content", out var extraContent))
+                var text = contentProp.GetString();
+                if (!string.IsNullOrEmpty(text))
                 {
-                    functionCall.AdditionalProperties = new AdditionalPropertiesDictionary
-                    {
-                        ["extra_content"] = extraContent.Clone(),
-                    };
+                    contents.Add(new TextContent(text));
                 }
+            }
 
-                contents.Add(functionCall);
+            if (choice.TryGetProperty("tool_calls", out var callsProp) && callsProp.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var call in callsProp.EnumerateArray())
+                {
+                    var callId = call.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String
+                        ? idProp.GetString() ?? Guid.NewGuid().ToString("N")
+                        : Guid.NewGuid().ToString("N");
+                    if (!call.TryGetProperty("function", out var fn) || fn.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    var fnName = fn.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+                        ? nameProp.GetString() ?? string.Empty
+                        : string.Empty;
+                    var argsRaw = fn.TryGetProperty("arguments", out var argsProp) && argsProp.ValueKind == JsonValueKind.String
+                        ? argsProp.GetString() ?? "{}"
+                        : "{}";
+
+                    Dictionary<string, object?> argsDict;
+                    try
+                    {
+                        argsDict = JsonSerializer.Deserialize<Dictionary<string, object?>>(argsRaw, JsonOptions)
+                            ?? new Dictionary<string, object?>();
+                    }
+                    catch (JsonException)
+                    {
+                        argsDict = new Dictionary<string, object?>();
+                    }
+
+                    var functionCall = new FunctionCallContent(callId, fnName, argsDict);
+                    if (call.TryGetProperty("extra_content", out var extraContent))
+                    {
+                        functionCall.AdditionalProperties = new AdditionalPropertiesDictionary
+                        {
+                            ["extra_content"] = extraContent.Clone(),
+                        };
+                    }
+
+                    contents.Add(functionCall);
+                }
             }
         }
 
@@ -265,9 +291,9 @@ public sealed class OpenAiCompatibleChatClient(
         {
             usage = new UsageDetails
             {
-                InputTokenCount = usageProp.TryGetProperty("prompt_tokens", out var pt) ? pt.GetInt64() : 0,
-                OutputTokenCount = usageProp.TryGetProperty("completion_tokens", out var ct) ? ct.GetInt64() : 0,
-                TotalTokenCount = usageProp.TryGetProperty("total_tokens", out var tt) ? tt.GetInt64() : 0,
+                InputTokenCount = LlmHttpRetry.TryGetInt64Property(usageProp, "prompt_tokens"),
+                OutputTokenCount = LlmHttpRetry.TryGetInt64Property(usageProp, "completion_tokens"),
+                TotalTokenCount = LlmHttpRetry.TryGetInt64Property(usageProp, "total_tokens"),
             };
         }
 
@@ -499,8 +525,8 @@ public sealed class VertexAnthropicChatClient(
         UsageDetails? usage = null;
         if (root.TryGetProperty("usage", out var usageProp) && usageProp.ValueKind == JsonValueKind.Object)
         {
-            var inputToks = usageProp.TryGetProperty("input_tokens", out var it) ? it.GetInt64() : 0;
-            var outputToks = usageProp.TryGetProperty("output_tokens", out var ot) ? ot.GetInt64() : 0;
+            var inputToks = LlmHttpRetry.TryGetInt64Property(usageProp, "input_tokens");
+            var outputToks = LlmHttpRetry.TryGetInt64Property(usageProp, "output_tokens");
             usage = new UsageDetails
             {
                 InputTokenCount = inputToks,
@@ -557,6 +583,13 @@ internal static class LlmHttpRetry
     private const int MaxRetries = 3;
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
 
+    public static long TryGetInt64Property(JsonElement obj, string propertyName) =>
+        obj.TryGetProperty(propertyName, out var prop) &&
+        prop.ValueKind == JsonValueKind.Number &&
+        prop.TryGetInt64(out var value)
+            ? value
+            : 0;
+
     public static async Task<HttpResponseMessage> SendWithRetryAsync(
         HttpClient httpClient,
         Func<HttpRequestMessage> requestFactory,
@@ -568,7 +601,17 @@ internal static class LlmHttpRetry
         for (var attempt = 0; ; attempt++)
         {
             using var req = requestFactory();
-            var resp = await httpClient.SendAsync(req, cancellationToken);
+            HttpResponseMessage resp;
+            try
+            {
+                resp = await httpClient.SendAsync(req, cancellationToken);
+            }
+            catch (HttpRequestException) when (attempt < MaxRetries)
+            {
+                var waitOnError = ComputeRetryDelay(null, attempt);
+                await delay(waitOnError, cancellationToken);
+                continue;
+            }
 
             if (!IsTransientStatusCode(resp.StatusCode) || attempt >= MaxRetries)
             {
@@ -582,10 +625,13 @@ internal static class LlmHttpRetry
     }
 
     private static bool IsTransientStatusCode(System.Net.HttpStatusCode statusCode) =>
-        statusCode is System.Net.HttpStatusCode.TooManyRequests
+        statusCode is System.Net.HttpStatusCode.RequestTimeout
+            or System.Net.HttpStatusCode.TooManyRequests
+            or System.Net.HttpStatusCode.InternalServerError
             or System.Net.HttpStatusCode.BadGateway
             or System.Net.HttpStatusCode.ServiceUnavailable
-            or System.Net.HttpStatusCode.GatewayTimeout;
+            or System.Net.HttpStatusCode.GatewayTimeout
+            or (System.Net.HttpStatusCode)529;
 
     private static TimeSpan ComputeRetryDelay(RetryConditionHeaderValue? retryAfter, int attempt)
     {

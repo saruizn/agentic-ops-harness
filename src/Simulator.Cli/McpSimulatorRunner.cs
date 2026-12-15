@@ -302,19 +302,21 @@ public sealed partial class McpSimulatorRunner(
                             var callFingerprint = $"{call.Name}:{JsonSerializer.Serialize(argsDict, JsonOptions)}";
 
                             var toolWatch = Stopwatch.StartNew();
-                            var mcpResult = await actorMcp.CallToolAsync(call.Name, argsDict, cancellationToken: cancellationToken);
+                            CallToolResult? mcpResult = null;
+                            Exception? callException = null;
+                            try
+                            {
+                                mcpResult = await actorMcp.CallToolAsync(call.Name, argsDict, cancellationToken: cancellationToken);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                callException = ex;
+                            }
+
                             toolWatch.Stop();
                             mcpDurationMs += toolWatch.ElapsedMilliseconds;
 
-                            var textBody = string.Join("\n", mcpResult.Content.OfType<TextContentBlock>().Select(b => b.Text));
-                            CaptureVariablesFromJson(textBody, capturedVariables);
-                            if (mcpResult.StructuredContent is JsonElement structured)
-                            {
-                                CaptureVariablesFromElement(structured, capturedVariables);
-                            }
-
-                            var isError = mcpResult.IsError == true;
-                            if (isError)
+                            if (callException is not null)
                             {
                                 errorResponsesReceived++;
                                 if (string.Equals(lastFailedCallFingerprint, callFingerprint, StringComparison.Ordinal))
@@ -324,24 +326,49 @@ public sealed partial class McpSimulatorRunner(
 
                                 lastCallWasError = true;
                                 lastFailedCallFingerprint = callFingerprint;
-                                var errCodeMatch = ErrorCodeRegex().Match(textBody);
-                                var errCode = errCodeMatch.Success ? errCodeMatch.Groups["code"].Value : "UNKNOWN_ERROR";
-                                timings.Add(new TelemetrySpanEntry("mcp_tool_call", step.Actor, call.Name, toolWatch.ElapsedMilliseconds, false, errCode));
-                                transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> isError=true [{errCode}] ({toolWatch.ElapsedMilliseconds}ms)");
-                                toolOutput = $"[isError=true] {textBody}";
+                                timings.Add(new TelemetrySpanEntry("mcp_tool_call", step.Actor, call.Name, toolWatch.ElapsedMilliseconds, false, callException.GetType().Name));
+                                transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> EXCEPTION [{callException.GetType().Name}] ({toolWatch.ElapsedMilliseconds}ms): {callException.Message}");
+                                toolOutput = $"[TOOL_CALL_ERROR] {callException.Message}";
                             }
                             else
                             {
-                                if (lastCallWasError)
+                                var textBody = string.Join("\n", mcpResult!.Content.OfType<TextContentBlock>().Select(b => b.Text));
+                                CaptureVariablesFromJson(textBody, capturedVariables);
+                                if (mcpResult.StructuredContent is JsonElement structured)
                                 {
-                                    recoveredInOneTurn++;
-                                    lastCallWasError = false;
-                                    lastFailedCallFingerprint = null;
+                                    CaptureVariablesFromElement(structured, capturedVariables);
                                 }
 
-                                timings.Add(new TelemetrySpanEntry("mcp_tool_call", step.Actor, call.Name, toolWatch.ElapsedMilliseconds, true));
-                                transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> OK ({toolWatch.ElapsedMilliseconds}ms)");
-                                toolOutput = textBody;
+                                var isError = mcpResult.IsError == true;
+                                if (isError)
+                                {
+                                    errorResponsesReceived++;
+                                    if (string.Equals(lastFailedCallFingerprint, callFingerprint, StringComparison.Ordinal))
+                                    {
+                                        confusedCalls++;
+                                    }
+
+                                    lastCallWasError = true;
+                                    lastFailedCallFingerprint = callFingerprint;
+                                    var errCodeMatch = ErrorCodeRegex().Match(textBody);
+                                    var errCode = errCodeMatch.Success ? errCodeMatch.Groups["code"].Value : "UNKNOWN_ERROR";
+                                    timings.Add(new TelemetrySpanEntry("mcp_tool_call", step.Actor, call.Name, toolWatch.ElapsedMilliseconds, false, errCode));
+                                    transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> isError=true [{errCode}] ({toolWatch.ElapsedMilliseconds}ms)");
+                                    toolOutput = $"[isError=true] {textBody}";
+                                }
+                                else
+                                {
+                                    if (lastCallWasError)
+                                    {
+                                        recoveredInOneTurn++;
+                                        lastCallWasError = false;
+                                        lastFailedCallFingerprint = null;
+                                    }
+
+                                    timings.Add(new TelemetrySpanEntry("mcp_tool_call", step.Actor, call.Name, toolWatch.ElapsedMilliseconds, true));
+                                    transcript.Add($"TOOL_CALL ({step.Actor}) {call.Name} -> OK ({toolWatch.ElapsedMilliseconds}ms)");
+                                    toolOutput = textBody;
+                                }
                             }
                         }
                         else

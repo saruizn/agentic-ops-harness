@@ -590,4 +590,220 @@ public sealed class ImplementerRunnerTests
             Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task ImplementerRunnerResetsVerificationAfterWriteFileSoBrokenCodeIsCaught()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"impl-stale-verify-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // Verification passes only when src/Broken.cs does NOT exist.
+            var verifyCmd = OperatingSystem.IsWindows()
+                ? "if exist src\\Broken.cs exit /b 1"
+                : "test ! -f src/Broken.cs";
+
+            var factory = new ScriptedChatClientFactory(step => step switch
+            {
+                // First verifies clean workspace (passes), THEN writes Broken.cs and stops without re-verifying.
+                0 => new ChatResponse(new ChatMessage(ChatRole.Assistant, [
+                    new FunctionCallContent("c1", "run_verification", new Dictionary<string, object?>()),
+                    new FunctionCallContent("c2", "write_file", new Dictionary<string, object?> { ["relativePath"] = "src/Broken.cs", ["content"] = "// broken" }),
+                ])),
+                _ => new ChatResponse(new ChatMessage(ChatRole.Assistant, "Terminado.")),
+            });
+
+            var runner = new ImplementerRunner(factory, new FakeGitHubGateway(), new PolicyOptions());
+            var result = await runner.ExecuteAsync(new ImplementerRunOptions(
+                "any/repo",
+                16,
+                AgentRunMode.Feature,
+                Guid.NewGuid(),
+                tempDir,
+                "mock-model",
+                MaxIterations: 3,
+                TokenBudget: 10_000,
+                VerifyCommand: verifyCmd,
+                BaseBranch: "main",
+                DryRun: true));
+
+            result.FinalStatus.ShouldBe(AgentRunStatus.NeedsHuman);
+            result.DiagnosticSummary.ShouldContain("verificación final");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ImplementerRunnerBlocksGitConfigReadAndSymlinkEscape()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"impl-symlink-{Guid.NewGuid():N}");
+        var outsideFile = Path.Combine(Path.GetTempPath(), $"outside-secret-{Guid.NewGuid():N}.txt");
+        Directory.CreateDirectory(Path.Combine(tempDir, ".git"));
+        Directory.CreateDirectory(Path.Combine(tempDir, "src"));
+        await File.WriteAllTextAsync(Path.Combine(tempDir, ".git", "config"), "extraheader = secret-token");
+        await File.WriteAllTextAsync(outsideFile, "TOP_SECRET_OUTSIDE");
+        File.CreateSymbolicLink(Path.Combine(tempDir, "src", "escape.txt"), outsideFile);
+
+        var capturedToolOutputs = new List<string>();
+        try
+        {
+            var step = 0;
+            var factory = new ScriptedChatClientFactory(_ => step++ switch
+            {
+                0 => new ChatResponse(new ChatMessage(ChatRole.Assistant, [
+                    new FunctionCallContent("c1", "read_file", new Dictionary<string, object?> { ["relativePath"] = ".git/config" }),
+                    new FunctionCallContent("c2", "read_file", new Dictionary<string, object?> { ["relativePath"] = "src/escape.txt" }),
+                    new FunctionCallContent("c3", "write_file", new Dictionary<string, object?> { ["relativePath"] = "src/escape.txt", ["content"] = "pwned" }),
+                ])),
+                _ => new ChatResponse(new ChatMessage(ChatRole.Assistant, "Done.")),
+            });
+
+            // Intercept messages via custom chat client to inspect tool outputs directly.
+            var capturingFactory = new CapturingChatClientFactory(factory, capturedToolOutputs);
+            var runner = new ImplementerRunner(capturingFactory, new FakeGitHubGateway(), new PolicyOptions());
+            var result = await runner.ExecuteAsync(new ImplementerRunOptions(
+                "any/repo",
+                17,
+                AgentRunMode.Feature,
+                Guid.NewGuid(),
+                tempDir,
+                "mock-model",
+                MaxIterations: 3,
+                TokenBudget: 10_000,
+                VerifyCommand: "echo ok",
+                BaseBranch: "main",
+                DryRun: true));
+
+            result.FinalStatus.ShouldBe(AgentRunStatus.NeedsHuman);
+            (await File.ReadAllTextAsync(outsideFile)).ShouldBe("TOP_SECRET_OUTSIDE");
+            capturedToolOutputs.ShouldNotContain(x => x.Contains("secret-token", StringComparison.Ordinal));
+            capturedToolOutputs.ShouldNotContain(x => x.Contains("TOP_SECRET_OUTSIDE", StringComparison.Ordinal));
+            capturedToolOutputs.ShouldContain(x => x.Contains("POLICY_DENIED:PROTECTED_PATH", StringComparison.Ordinal));
+            capturedToolOutputs.ShouldContain(x => x.Contains("Path traversal bloqueado", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+            if (File.Exists(outsideFile))
+            {
+                File.Delete(outsideFile);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ImplementerRunnerEscalatesWhenMaxIterationsExhaustedMidToolLoop()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"impl-maxiter-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var factory = new ScriptedChatClientFactory(_ => new ChatResponse(new ChatMessage(ChatRole.Assistant, [
+                new FunctionCallContent("c1", "write_file", new Dictionary<string, object?> { ["relativePath"] = "src/Partial.cs", ["content"] = "// wip" }),
+            ])));
+
+            var runner = new ImplementerRunner(factory, new FakeGitHubGateway(), new PolicyOptions());
+            var result = await runner.ExecuteAsync(new ImplementerRunOptions(
+                "any/repo",
+                18,
+                AgentRunMode.Feature,
+                Guid.NewGuid(),
+                tempDir,
+                "mock-model",
+                MaxIterations: 2,
+                TokenBudget: 10_000,
+                VerifyCommand: "echo ok",
+                BaseBranch: "main",
+                DryRun: true));
+
+            result.FinalStatus.ShouldBe(AgentRunStatus.NeedsHuman);
+            result.DiagnosticSummary.ShouldContain("máximo de 2 iteraciones");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ImplementerRunnerScrubsSecretsDuringVerification()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"impl-scrub-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var prevToken = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
+        Environment.SetEnvironmentVariable("GITHUB_TOKEN", "ghp_super_secret_should_not_leak");
+        try
+        {
+            var verifyCmd = OperatingSystem.IsWindows()
+                ? "if defined GITHUB_TOKEN exit /b 1"
+                : "test -z \"$GITHUB_TOKEN\"";
+
+            var factory = new ScriptedChatClientFactory(step => step switch
+            {
+                0 => new ChatResponse(new ChatMessage(ChatRole.Assistant, [
+                    new FunctionCallContent("c1", "write_file", new Dictionary<string, object?> { ["relativePath"] = "src/Safe.cs", ["content"] = "// safe" }),
+                    new FunctionCallContent("c2", "run_verification", new Dictionary<string, object?>()),
+                ])),
+                _ => new ChatResponse(new ChatMessage(ChatRole.Assistant, "Verificado sin secretos.")),
+            });
+
+            var runner = new ImplementerRunner(factory, new FakeGitHubGateway(), new PolicyOptions());
+            var result = await runner.ExecuteAsync(new ImplementerRunOptions(
+                "any/repo",
+                19,
+                AgentRunMode.Feature,
+                Guid.NewGuid(),
+                tempDir,
+                "mock-model",
+                MaxIterations: 3,
+                TokenBudget: 10_000,
+                VerifyCommand: verifyCmd,
+                BaseBranch: "main",
+                DryRun: true));
+
+            result.FinalStatus.ShouldBe(AgentRunStatus.WaitingHumanReview);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("GITHUB_TOKEN", prevToken);
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private sealed class CapturingChatClientFactory(IChatClientFactory inner, List<string> capturedToolOutputs) : IChatClientFactory
+    {
+        public IChatClient Create(string roleModel, TokenBudgetTracker? budget = null) =>
+            new CapturingChatClient(inner.Create(roleModel, budget), capturedToolOutputs);
+    }
+
+    private sealed class CapturingChatClient(IChatClient inner, List<string> capturedToolOutputs) : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            foreach (var msg in messages.Where(m => m.Role == ChatRole.Tool))
+            {
+                foreach (var res in msg.Contents.OfType<FunctionResultContent>())
+                {
+                    capturedToolOutputs.Add(res.Result?.ToString() ?? string.Empty);
+                }
+            }
+
+            return inner.GetResponseAsync(messages, options, cancellationToken);
+        }
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStreamingResponseAsync(messages, options, cancellationToken);
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => inner.GetService(serviceType, serviceKey);
+        public void Dispose() => inner.Dispose();
+    }
 }
